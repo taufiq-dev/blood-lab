@@ -1,0 +1,49 @@
+namespace m2_basics
+
+// 1. Enum with derives
+@derive(Copy, Eq, Show)
+pub enum Light { Red, Green }
+
+test "enums compare and print" {
+    let a = Light.Red
+    let b = a
+    assert a == b
+    assert "$a" == "Light.Red"
+}
+
+// 2. Fixed-size array, filled then edited
+test "arrays" {
+    let temps: [i64; 7] = [0; 7]
+    temps[2] = 31
+    assert temps[2] == 31
+    assert temps[3] == 0
+}
+
+// 3. Option
+test "options" {
+    let nickname: Option<str> = .None
+    assert nickname is .None
+    nickname = .Some("Taz")
+    assert nickname is .Some(_)
+}
+
+test "option equality" {
+    let l: Option<Light> = .Some(.Green)
+    assert l == .Some(.Green)
+}
+
+// 4. Struct with a private field, a constructor and a method
+pub struct Counter { priv hits: u64 }
+
+pub fn Counter.new() -> Counter {
+    Counter { hits: 0 }
+}
+
+pub fn Counter.value(c: Counter) -> u64 {
+    c.hits
+}
+
+test "counter" {
+    let c = Counter.new()
+    assert c.value() == 0
+}

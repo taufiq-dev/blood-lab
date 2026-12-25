@@ -1,0 +1,108 @@
+/// Part E, the TLB on its own: AC13. The expected patterns come from a separate program written in
+/// Python. Needs: Part A and Tlb. Uses helpers from addr_tests.blood.
+namespace vmem
+
+/// The frame cached for `page`, or "-". This counts as a use of the entry.
+fn t_look(mut t: Tlb, page: u32) -> str {
+    match t.lookup(page) { .Some(e) => "${e.frame()}", .None => "-" }
+}
+
+/// Looks up random pages and inserts the missing ones: "h" for a hit, "." for a miss. When `every`
+/// isn't 0, each `every`-th step invalidates the page instead, shown as "x".
+fn t_pattern(slots: u64, seed: u64, every: u64) -> str {
+    let r = t_rng(seed)
+    let t = Tlb.new(slots)
+    let out = ""
+    for i in 0..60u64 {
+        let page = r.next(6).to_u32()
+        if every > 0 && i % every == every - 1 {
+            t.invalidate(page)
+            out.push("x")
+        } else if t.lookup(page).is_some() {
+            out.push("h")
+        } else {
+            t.insert(page, Pte.new(page, true))
+            out.push(".")
+        }
+    }
+    out
+}
+
+test "AC13 an entry comes back exactly as it was inserted" {
+    let t = Tlb.new(2)
+    assert t.lookup(5).is_none()
+    let e = Pte.new(9, false).with_accessed()
+    t.insert(5, e)
+    assert t.lookup(5) == .Some(e)
+    assert t.lookup(5) == .Some(e)
+    assert t.lookup(6).is_none()
+}
+
+test "AC13 a full TLB drops the entry used longest ago" {
+    let t = Tlb.new(2)
+    t.insert(1, Pte.new(10, true))
+    t.insert(2, Pte.new(20, true))
+    assert t_look(mut t, 1) == "10"
+    t.insert(3, Pte.new(30, true))
+    assert t_look(mut t, 2) == "-"
+    assert t_look(mut t, 1) == "10"
+    assert t_look(mut t, 3) == "30"
+}
+
+test "E2 a lookup that misses uses nothing" {
+    let t = Tlb.new(2)
+    t.insert(1, Pte.new(10, true))
+    t.insert(2, Pte.new(20, true))
+    assert t_look(mut t, 7) == "-"
+    t.insert(3, Pte.new(30, true))
+    assert t_look(mut t, 1) == "-"
+    assert t_look(mut t, 2) == "20"
+}
+
+test "AC13 inserting a cached page replaces its entry and drops nothing" {
+    let t = Tlb.new(2)
+    t.insert(1, Pte.new(10, true))
+    t.insert(2, Pte.new(20, true))
+    t.insert(1, Pte.new(11, true))
+    assert t_look(mut t, 1) == "11"
+    assert t_look(mut t, 2) == "20"
+    // Inserting is a use too: page 1 is now the newer one.
+    t.insert(1, Pte.new(12, true))
+    t.insert(3, Pte.new(30, true))
+    assert t_look(mut t, 2) == "-"
+    assert t_look(mut t, 1) == "12"
+    t.invalidate(1)
+    assert t_look(mut t, 1) == "-"
+}
+
+test "AC13 invalidate removes one page and frees its slot" {
+    let t = Tlb.new(2)
+    t.insert(1, Pte.new(10, true))
+    t.insert(2, Pte.new(20, true))
+    t.invalidate(7)
+    t.invalidate(1)
+    assert t_look(mut t, 1) == "-"
+    t.insert(3, Pte.new(30, true))
+    assert t_look(mut t, 2) == "20"
+    assert t_look(mut t, 3) == "30"
+}
+
+test "AC13 a TLB with no slots never hits" {
+    let t = Tlb.new(0)
+    t.insert(1, Pte.new(10, true))
+    assert t_look(mut t, 1) == "-"
+    t.invalidate(1)
+}
+
+test "AC13 hits and misses for random pages" {
+    assert t_pattern(1, 31, 0) == "....h.....hhh...................hh.......h.....h..h.....h..."
+    assert t_pattern(2, 31, 0) == "....h.....hhh..........h.......hhh...h...hhh...h..h.....h..."
+    assert t_pattern(3, 31, 0) == "....h.h...hhh..h...h...h..h....hhh...h..hhhh...h..h.....h.h."
+    assert t_pattern(4, 31, 0) == "....h.h.hhhhh..h...h.hhhhhh.h.hhhh...h..hhhh...h..hh.h..h.h."
+    assert t_pattern(5, 31, 0) == "....h.hhhhhhhhhhh.hh.hhhhhh.h.hhhh.hhhhhhhhh.hhhh.hhhh.hh.hh"
+}
+
+test "AC13 hits and misses with invalidations in between" {
+    assert t_pattern(2, 32, 4) == "...x...x.hhxh..x.h.x..hxh.hxh..x...x.h.x...x.hhxhh.x..hx..hx"
+    assert t_pattern(4, 32, 4) == "...xh.hx.hhxh.hx.h.x..hxh.hxhh.x.hhxhhhx...xhhhxhh.x..hx..hx"
+}

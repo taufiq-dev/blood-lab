@@ -1,0 +1,193 @@
+/// Part C, reading and drawing maps: AC12 to AC15.
+/// Needs: Terrain, MapError, Grid, Terrain.cost, Grid.parse, width, height, start, goal, terrain,
+/// neighbours, draw, to_graph. Uses helpers from hops_tests.blood.
+namespace routes
+
+// ---- Helpers ----
+
+fn t_grid(text: str) -> Grid needs { std.test.Asserts } {
+    let parsed = try Grid.parse(text)
+    assert parsed.is_ok()
+    match move parsed { .Ok(g) => g, .Err(_) => t_grid("SG") }
+}
+
+/// The error a map gives, such as "unknown 2:5", or "ok".
+fn t_map_error(text: str) -> str {
+    try { let _ = Grid.parse(text)?; "ok" } catch {
+        MapError.Empty => "empty",
+        MapError.BadSquare { line, column } => "unknown $line:$column",
+        MapError.Repeated { line, column } => "repeated $line:$column",
+        MapError.Uneven { line } => "uneven $line",
+        MapError.NoStart => "no start",
+        MapError.NoGoal => "no goal",
+    }
+}
+
+/// The squares you can step to, lowest number first.
+fn t_near(g: Grid, sq: u64) -> str {
+    let near = g.neighbours(sq)
+    near.sort()
+    std.text.join(["$n" for n in near], " ")
+}
+
+/// The cost of stepping onto a map character. `.None` for a wall.
+fn t_char_cost(ch: u8) -> Option<u64> {
+    match ch { ':' => .Some(2), '%' => .Some(4), '~' => .Some(8), '#' => .None, _ => .Some(1) }
+}
+
+fn t_random_map(mut random: std.Tape, height: u64, width: u64) -> str {
+    let size = height * width
+    let start = random.pick(size)
+    let goal = (start + 1 + random.pick(size - 1)) % size
+    let out = ""
+    for sq in 0..size {
+        let i = random.pick(10)
+        out.push(if sq == start { "S" } else if sq == goal { "G" } else { "....::%~##"[i..i + 1] })
+        if sq % width == width - 1 { out.push("\n") }
+    }
+    out
+}
+
+// ---- Reading ----
+
+test "AC12 a map has a size, a start and a goal" {
+    let g = t_grid("..#S\n:%~.\nG...\n")
+    assert g.width() == 4
+    assert g.height() == 3
+    assert g.start() == 3
+    assert g.goal() == 8
+}
+
+test "AC12 every character gives its terrain" {
+    let g = t_grid("S.:\n%~#\n..G\n")
+    let want: Vec<Terrain> = [.Road, .Road, .Grass, .Forest, .Water, .Wall, .Road, .Road, .Road]
+    for sq in 0..9u64 { assert g.terrain(sq) == .Some(want[sq]) }
+    assert g.terrain(9).is_none()
+    assert g.terrain(18446744073709551615).is_none()
+}
+
+test "C1 what each terrain costs" {
+    assert Terrain.Road.cost() == .Some(1)
+    assert Terrain.Grass.cost() == .Some(2)
+    assert Terrain.Forest.cost() == .Some(4)
+    assert Terrain.Water.cost() == .Some(8)
+    assert Terrain.Wall.cost() == .None
+}
+
+test "AC12 the last line ending is optional and Windows line endings work" {
+    for text in ["S.\n.G", "S.\n.G\n", "S.\r\n.G\r\n", "S.\r\n.G"] {
+        let g = t_grid(text)
+        assert g.width() == 2
+        assert g.height() == 2
+        assert g.goal() == 3
+    }
+}
+
+// ---- Refusing ----
+
+test "AC13 an empty map" {
+    for text in ["", "\n", "\r\n", "\nS.G\n"] { assert t_map_error(text) == "empty" }
+}
+
+test "AC13 an unknown character is named by line and column" {
+    assert t_map_error("x\n") == "unknown 1:1"
+    assert t_map_error("S..\n..?\n..G\n") == "unknown 2:3"
+    assert t_map_error("S. G\n") == "unknown 1:3"
+    assert t_map_error("S..\n.s.\n..G\n") == "unknown 2:2"
+    assert t_map_error("S.\u{e9}.G\n") == "unknown 1:3"
+    assert t_map_error("S.\t\n..G\n") == "unknown 1:3"
+}
+
+test "AC13 a second start or goal is named by line and column" {
+    assert t_map_error("S..\nG.S\n") == "repeated 2:3"
+    assert t_map_error("GSG\n") == "repeated 1:3"
+}
+
+test "AC13 every line is as wide as the first" {
+    assert t_map_error("S..\n.\n..G\n") == "uneven 2"
+    assert t_map_error("S..\n...\n...G\n") == "uneven 3"
+    assert t_map_error("S.G\n\n") == "uneven 2"
+}
+
+test "AC13 a start and a goal are both needed" {
+    assert t_map_error("..G\n...\n") == "no start"
+    assert t_map_error("S..\n...\n") == "no goal"
+    assert t_map_error("...\n") == "no start"
+}
+
+test "AC13 the first problem in reading order is the one reported" {
+    assert t_map_error("S..\n....?\n") == "unknown 2:5"
+    assert t_map_error("S..\n.S..\n") == "repeated 2:2"
+    assert t_map_error("S..\n..\n.?.\n") == "uneven 2"
+    assert t_map_error("...\n..\n") == "uneven 2"
+    assert t_map_error("SS?\n") == "repeated 1:2"
+    assert t_map_error("S?S\n") == "unknown 1:2"
+}
+
+// ---- Neighbours ----
+
+test "AC14 neighbours are above, left, right and below" {
+    let g = t_grid("S...\n....\n...G\n")
+    assert t_near(g, 5) == "1 4 6 9"
+    assert t_near(g, 6) == "2 5 7 10"
+}
+
+test "AC14 edges and corners don't wrap" {
+    let g = t_grid("S...\n....\n...G\n")
+    assert t_near(g, 0) == "1 4"
+    assert t_near(g, 3) == "2 7"
+    assert t_near(g, 4) == "0 5 8"
+    assert t_near(g, 7) == "3 6 11"
+    assert t_near(g, 8) == "4 9"
+    assert t_near(g, 11) == "7 10"
+    assert t_near(t_grid("S.G"), 1) == "0 2"
+    assert t_near(t_grid("S\n.\nG\n"), 1) == "0 2"
+}
+
+test "AC14 walls have no neighbours and are nobody's neighbour" {
+    let g = t_grid("S#.\n.%#\n..G\n")
+    assert t_near(g, 0) == "3"
+    assert t_near(g, 4) == "3 7"
+    assert t_near(g, 2) == ""
+    assert t_near(g, 1) == ""
+    assert t_near(g, 9) == ""
+}
+
+// ---- Drawing ----
+
+test "AC15 draw without a route gives the map back" {
+    for text in ["S.:\n%~#\n..G\n", "S.G\n", "S\n#\nG\n"] { assert t_grid(text).draw([]) == text }
+    assert t_grid("S.\r\n.G").draw([]) == "S.\n.G\n"
+}
+
+test "AC15 draw marks the route and keeps S and G" {
+    let g = t_grid("S%G\n...\n")
+    assert g.draw([0, 3, 4, 5, 2]) == "S%G\n***\n"
+    assert g.draw([0, 1, 2]) == "S*G\n...\n"
+}
+
+test "AC15 random maps survive being read and drawn" {
+    let random = std.tape.fresh(31)
+    for _ in 0..200u64 {
+        let height = 1 + random.pick(8)
+        let text = t_random_map(mut random, height, 2 + random.pick(8))
+        assert t_grid(text).draw([]) == text
+    }
+}
+
+// ---- A map is a graph ----
+
+test "C9 to_graph has one edge for each possible step" {
+    let g = t_grid("S%G\n~#:\n").to_graph()
+    assert g.len() == 6
+    let want: Vec<str> = ["1:4 3:8", "0:1 2:1", "1:4 5:2", "0:1", "", "2:1"]
+    for sq in 0..6u64 {
+        let edges = ["${e.to}:${e.cost}" for e in g.edges_from(sq)?]
+        edges.sort()
+        assert std.text.join(edges, " ") == want[sq]
+    }
+}
+
+test "C9 hops on a map's graph counts steps" {
+    assert t_hops(t_grid("S#G\n.#.\n...\n").to_graph(), 0) == "0 - 6 1 - 5 2 3 4"
+}

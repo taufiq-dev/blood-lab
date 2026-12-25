@@ -1,0 +1,367 @@
+/// Part A rules: AC1 to AC4, AC6 and AC7, plus property tests.
+/// Needs: Disc, MoveError, Disc.other, Board.new, parse, at, count, flips, legal_moves, play.
+namespace othello
+
+// ---- Helpers. The `t_` prefix keeps them clear of your own names. ----
+
+/// "d3" to 19. Separate from `parse_square`, so rules can be tested before Part A7 exists.
+fn t_sq(name: str) -> u64 {
+    (name.byte(1) - '1').to_u64() * 8 + (name.byte(0) - 'a').to_u64()
+}
+
+/// Square numbers as text in the order given, such as "d3 c4 f5 e6".
+fn t_names(squares: Vec<u64>) -> str {
+    let out = ""
+    for sq in squares {
+        if !out.is_empty() { out.push(" ") }
+        let col = sq % 8
+        let letters = "abcdefgh"
+        out.push("${letters[col..col + 1]}${sq / 8 + 1}")
+    }
+    out
+}
+
+fn t_sorted(squares: Vec<u64>) -> str {
+    let copy = squares.clone()
+    copy.sort()
+    t_names(copy)
+}
+
+fn t_board(text: str) -> Board needs { std.test.Asserts } {
+    let parsed = Board.parse(text)
+    assert parsed.is_some()
+    parsed ?? Board.new()
+}
+
+/// The 64 squares as one line, read only through `Board.at`.
+fn t_dump(b: Board) -> str {
+    let out = ""
+    for sq in 0..64u64 {
+        let ch = match b.at(sq) { .Some(.Black) => "X", .Some(.White) => "O", .None => "." }
+        out.push(ch)
+    }
+    out
+}
+
+/// Plays moves from the opening, passing when a player has none. Returns the board, the next
+/// player (after any forced pass) and how many passes happened.
+fn t_replay(moves: str) -> (Board, Disc, u64) needs { std.test.Asserts } {
+    let b = Board.new()
+    let who = Disc.Black
+    let passes = 0u64
+    for m in moves.split(" ") {
+        if b.legal_moves(who).is_empty() { who = who.other(); passes += 1 }
+        let flipped = b.play(t_sq(m), who) ?? 0
+        assert flipped > 0
+        who = who.other()
+    }
+    if b.legal_moves(who).is_empty() && !b.legal_moves(who.other()).is_empty() {
+        who = who.other()
+        passes += 1
+    }
+    (b, who, passes)
+}
+
+/// Asserts the final score, the number of passes, and that neither player can move.
+fn t_finishes(moves: str, black: u64, white: u64, passes: u64) needs { std.test.Asserts } {
+    let (b, _, passed) = t_replay(moves)
+    assert b.count(.Black) == black
+    assert b.count(.White) == white
+    assert passed == passes
+    assert b.legal_moves(.Black).is_empty()
+    assert b.legal_moves(.White).is_empty()
+}
+
+// ---- Setup ----
+
+test "A1 opening position has four discs in the right places" {
+    let b = Board.new()
+    assert t_dump(b) == "...........................OX......XO..........................."
+    assert b.count(.Black) == 2
+    assert b.count(.White) == 2
+}
+
+test "A1 other swaps the players" {
+    assert Disc.Black.other() == .White
+    assert Disc.White.other() == .Black
+}
+
+test "A2 parse reads squares row by row" {
+    let b = t_board("X......O\n........\n........\n........\n........\n........\n........\nO......X")
+    assert b.at(0) == .Some(.Black)
+    assert b.at(7) == .Some(.White)
+    assert b.at(56) == .Some(.White)
+    assert b.at(63) == .Some(.Black)
+    assert b.at(1) == .None
+    assert b.count(.Black) == 2
+    assert b.count(.White) == 2
+}
+
+test "A2 parse refuses anything but eight rows of eight" {
+    let row = "........"
+    let seven = "$row\n$row\n$row\n$row\n$row\n$row\n$row"
+    assert Board.parse("").is_none()
+    assert Board.parse(seven).is_none()
+    assert Board.parse("$seven\n$row\n$row").is_none()
+    assert Board.parse("$seven\n.......").is_none()
+    assert Board.parse("$seven\n.........").is_none()
+    assert Board.parse("$seven\n...Z....").is_none()
+    assert Board.parse("$seven\n$row").is_some()
+}
+
+// ---- Legal moves ----
+
+test "AC1 Black opens with d3 c4 f5 e6, in ascending order" {
+    assert t_names(Board.new().legal_moves(.Black)) == "d3 c4 f5 e6"
+}
+
+test "AC1 White would open with e3 f4 c5 d6" {
+    assert t_names(Board.new().legal_moves(.White)) == "e3 f4 c5 d6"
+}
+
+test "AC2 after d3 the score is 4-1 and White has c3 e3 c5" {
+    let (b, who, _) = t_replay("d3")
+    assert who == .White
+    assert b.count(.Black) == 4
+    assert b.count(.White) == 1
+    assert t_names(b.legal_moves(.White)) == "c3 e3 c5"
+}
+
+test "A4 a crowded middle game lists every legal move once" {
+    let b = t_board("........\n.X.OX...\n..XO...O\n..OOXXXX\nXXXOXOX.\n...O.O.O\n.....O..\n.....O..")
+    assert t_names(b.legal_moves(.Black)) == "e1 c2 h2 e3 b4 c6 e6 g6 c7 e7 g7"
+}
+
+test "A4 empty and full boards have no legal moves" {
+    let row = "........"
+    let empty = t_board("$row\n$row\n$row\n$row\n$row\n$row\n$row\n$row")
+    assert empty.legal_moves(.Black).is_empty()
+    assert empty.legal_moves(.White).is_empty()
+    let x = "XXXXXXXX"
+    let o = "OOOOOOOO"
+    let full = t_board("$x\n$o\n$x\n$o\n$x\n$o\n$x\n$o")
+    assert full.legal_moves(.Black).is_empty()
+    assert full.legal_moves(.White).is_empty()
+}
+
+// ---- Flips: one test per direction, so a failure names the broken one ----
+
+/// Black plays d4 on a board with one White disc beside it and one Black disc beyond.
+fn t_one_way(white: str, black: str) -> str needs { std.test.Asserts } {
+    let text = ""
+    for sq in 0..64u64 {
+        let ch = if sq == t_sq(white) { "O" } else if sq == t_sq(black) { "X" } else { "." }
+        text.push(ch)
+        if sq % 8 == 7 && sq != 63 { text.push("\n") }
+    }
+    t_sorted(t_board(text).flips(t_sq("d4"), .Black))
+}
+
+test "A3 flips north" { assert t_one_way("d3", "d2") == "d3" }
+test "A3 flips north-east" { assert t_one_way("e3", "f2") == "e3" }
+test "A3 flips east" { assert t_one_way("e4", "f4") == "e4" }
+test "A3 flips south-east" { assert t_one_way("e5", "f6") == "e5" }
+test "A3 flips south" { assert t_one_way("d5", "d6") == "d5" }
+test "A3 flips south-west" { assert t_one_way("c5", "b6") == "c5" }
+test "A3 flips west" { assert t_one_way("c4", "b4") == "c4" }
+test "A3 flips north-west" { assert t_one_way("c3", "b2") == "c3" }
+
+test "A3 flips all eight directions in one move" {
+    let b = t_board("........\n.X.X.X..\n..OOO...\n.XO.OX..\n..OOO...\n.X.X.X..\n........\n........")
+    assert t_sorted(b.flips(t_sq("d4"), .Black)) == "c3 d3 e3 c4 e4 c5 d5 e5"
+    assert b.play(t_sq("d4"), .Black)? == 8
+    assert b.count(.White) == 0
+    assert b.count(.Black) == 17
+}
+
+test "A3 flips a full-width line of six" {
+    let b = t_board(".OOOOOOX\n........\n........\n........\n........\n........\n........\n........")
+    assert t_sorted(b.flips(0, .Black)) == "b1 c1 d1 e1 f1 g1"
+}
+
+test "A3 flips lines of different lengths together" {
+    let b = t_board(".OOX....\nO.......\nO.......\nO.......\nX.......\n........\n........\n........")
+    assert t_sorted(b.flips(0, .Black)) == "b1 c1 a2 a3 a4"
+}
+
+test "A3 a line that ends at the board edge doesn't flip" {
+    let b = t_board("...OOOOO\n........\n........\n........\n........\n........\n........\n........")
+    assert b.flips(t_sq("c1"), .Black).is_empty()
+}
+
+test "A3 a line broken by an empty square doesn't flip" {
+    let b = t_board(".OO.OX..\n........\n........\n........\n........\n........\n........\n........")
+    assert b.flips(0, .Black).is_empty()
+}
+
+test "A3 a line stops at the first disc of the mover's colour" {
+    let b = t_board(".OXOX...\n........\n........\n........\n........\n........\n........\n........")
+    assert t_sorted(b.flips(0, .Black)) == "b1"
+}
+
+test "A3 a neighbour of your own colour flips nothing" {
+    let b = t_board(".XX.....\n........\n........\n........\n........\n........\n........\n........")
+    assert b.flips(0, .Black).is_empty()
+}
+
+test "A3 occupied squares are never legal" {
+    let b = t_board("XOX.....\n........\n........\n........\n........\n........\n........\n........")
+    assert b.flips(0, .Black).is_empty()
+    assert b.flips(1, .Black).is_empty()
+    let c = t_board("OOX.....\n........\n........\n........\n........\n........\n........\n........")
+    assert c.flips(0, .Black).is_empty()
+}
+
+test "rule 5 flipped discs don't cause more flips" {
+    let b = t_board(".OX.....\n.O......\n.X......\n........\n........\n........\n........\n........")
+    assert b.play(0, .Black)? == 1
+    assert b.at(t_sq("b1")) == .Some(.Black)
+    assert b.at(t_sq("b2")) == .Some(.White)
+}
+
+// ---- Edges ----
+
+test "AC4 a line doesn't wrap from h to a going east" {
+    let b = t_board("........\n........\n......XO\n........\n........\n........\n........\n........")
+    assert t_names(b.legal_moves(.Black)) == ""
+    assert t_names(b.legal_moves(.White)) == "f3"
+}
+
+test "AC4 a line doesn't wrap from a to h going west" {
+    let b = t_board("........\n........\n........\nOX......\n........\n........\n........\n........")
+    assert t_names(b.legal_moves(.Black)) == ""
+    assert t_names(b.legal_moves(.White)) == "c4"
+}
+
+test "AC4 diagonals don't wrap around either edge" {
+    let right = t_board("........\n........\n.......O\n........\nX.......\n........\n........\n........")
+    assert t_names(right.legal_moves(.Black)) == ""
+    let left = t_board("........\n........\n........\nO......X\n........\n........\n........\n........")
+    assert t_names(left.legal_moves(.Black)) == ""
+}
+
+test "all four corners can be played" {
+    let b = t_board(".OX..XO.\n........\n........\n........\n........\n........\n........\n.OX..XO.")
+    assert t_names(b.legal_moves(.Black)) == "a1 h1 a8 h8"
+}
+
+// ---- Playing ----
+
+test "A5 play returns the number flipped and changes only those squares" {
+    let b = Board.new()
+    assert b.play(t_sq("d3"), .Black)? == 1
+    assert t_dump(b) == "...................X.......XX......XO..........................."
+}
+
+test "AC3 an illegal move fails and changes nothing" {
+    let b = Board.new()
+    let before = t_dump(b)
+    for name in ["a1", "h8", "c3", "d4", "e4"] {
+        let got = try { b.play(t_sq(name), .Black)?; "played" } catch {
+            MoveError.Illegal => "illegal",
+            MoveError.BadSquare => "bad square",
+        }
+        assert got == "illegal"
+        assert t_dump(b) == before
+    }
+}
+
+test "A5 a square above 63 fails with BadSquare" {
+    let b = Board.new()
+    let before = t_dump(b)
+    for sq in [64u64, 65, 1000, 18446744073709551615] {
+        let got = try { b.play(sq, .Black)?; "played" } catch {
+            MoveError.Illegal => "illegal",
+            MoveError.BadSquare => "bad square",
+        }
+        assert got == "bad square"
+    }
+    assert t_dump(b) == before
+}
+
+test "a cloned board is independent" {
+    let b = Board.new()
+    let copy = b.clone()
+    let _ = copy.play(t_sq("d3"), .Black)?
+    assert b.count(.Black) == 2
+    assert copy.count(.Black) == 4
+}
+
+// ---- Passing and endings ----
+
+test "AC6 Black must pass, then White has d2 and f4" {
+    let (b, who, passes) = t_replay("c4 c3 e6 b4 a4 a5 c2 a3")
+    assert b.legal_moves(.Black).is_empty()
+    assert who == .White
+    assert passes == 1
+    assert t_names(b.legal_moves(.White)) == "d2 f4"
+    assert b.count(.Black) == 8
+    assert b.count(.White) == 4
+}
+
+test "AC7 nine moves wipe out White" {
+    t_finishes("d3 c3 f5 f4 f3 d2 d1 e3 b3", 13, 0, 0)
+}
+
+test "ten moves wipe out Black" {
+    t_finishes("d3 c3 c4 e3 d2 c1 c2 c5 d6 d7", 0, 14, 0)
+}
+
+test "a full board can end in a draw" {
+    t_finishes("d3 c5 f6 e3 f3 g7 c6 f2 e6 c3 b5 f5 g5 g6 g4 g3 e2 f4 b3 a3 h2 h3 h8 e7 d6 f1 b2 b7 d7 d8 b4 h1 e1 c1 c2 a5 a1 b1 a4 d2 h5 b6 f7 h6 h7 d1 a2 g8 f8 e8 a7 c4 c8 a6 c7 a8 h4 b8 g1 g2", 32, 32, 0)
+}
+
+test "a full board can end with White ahead" {
+    t_finishes("e6 d6 c3 f4 d7 c5 g4 g3 c4 g5 b5 c7 f5 a5 a6 d8 a4 f7 f6 d3 h4 c2 e7 e3 g6 f8 b4 b3 e2 h5 b6 f3 h6 g7 c6 a7 d2 d1 c1 b1 c8 b2 h7 h8 h2 a3 h3 h1 f2 g2 f1 g1 e8 g8 a2 a1 b7 b8 a8 e1", 12, 52, 0)
+}
+
+test "a game can end with empty squares left" {
+    t_finishes("f5 f4 d3 f6 g6 c3 e6 g7 f3 c5 d6 g5 h7 d7 h8 g4 h6 e2 f2 f7 d2 e1 d8 e3 b5 f1 c1 c4 e8 c2 b4 a6 a5 g3 d1 c7 h4 e7 b3 a3 b6 h3 a7 h5 f8 c6 a4 b2 a2 b1 g1 c8 h2 g8 a1 g2 b8 b7", 39, 23, 0)
+}
+
+test "one player can pass seven times in a row" {
+    t_finishes("c4 e3 f4 g3 e2 e1 f3 c5 f5 b4 e6 f7 d3 g5 h3 d2 f6 g2 f1 g7 a4 g1 b6 g6 d1 h1 d6 b3 h5 c3 b2 g4 d7 c1 c2 a3 h7 b1 f8 a5 h6 g8 a2 d8 a1 e7 e8 b5 c7 a7 h4 b8 h8 a6 c8 b7 a8 h2 f2 c6", 56, 8, 7)
+}
+
+// ---- Properties over random games. Each runs with several seeds. ----
+
+test "random games: every move conserves discs" (seed: u64, mut random: std.Tape) {
+    let _ = seed
+    let b = Board.new()
+    let who = Disc.Black
+    for _ in 0..40u64 {
+        let moves = b.legal_moves(who)
+        if moves.is_empty() {
+            who = who.other()
+            if b.legal_moves(who).is_empty() { break }
+            continue
+        }
+        let sq = moves[random.pick(moves.len())]
+        let mine = b.count(who)
+        let theirs = b.count(who.other())
+        let expected = b.flips(sq, who).len()
+        let flipped = b.play(sq, who)?
+        assert flipped == expected
+        assert b.at(sq) == .Some(who)
+        assert b.count(who) == mine + flipped + 1
+        assert b.count(who.other()) + flipped == theirs
+        who = who.other()
+    }
+}
+
+test "random games: legal_moves and flips always agree" (seed: u64, mut random: std.Tape) {
+    let _ = seed
+    let b = Board.new()
+    let who = Disc.Black
+    for _ in 0..12u64 {
+        let moves = b.legal_moves(who)
+        for sq in 0..64u64 {
+            let flips = b.flips(sq, who)
+            assert moves.contains(sq) == !flips.is_empty()
+            for x in flips { assert b.at(x) == .Some(who.other()) }
+        }
+        if moves.is_empty() { break }
+        let _ = b.play(moves[random.pick(moves.len())], who)?
+        who = who.other()
+    }
+}

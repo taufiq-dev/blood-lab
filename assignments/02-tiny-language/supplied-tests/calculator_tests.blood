@@ -1,0 +1,145 @@
+/// Part C for expressions: AC8 to AC10.
+/// Needs: Output, Output.Stdout, RuntimeError, Session.new and Session.run for `print` and expression
+/// statements. Uses a helper from expression_tests.blood.
+namespace tiny
+
+/// Runs one source, printing to standard output. An error is printed there too, as a line of its own.
+fn t_step(mut session: Session, source: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    try {
+        provide { Output.Stdout } { session.run(source)? }
+    } catch {
+        SyntaxError { line, column, message } => std.sys.Stdio.write_out("syntax error at $line:$column: $message\n")?
+        RuntimeError { line, column, message } => std.sys.Stdio.write_out("runtime error at $line:$column: $message\n")?
+        _ => ?
+    }
+}
+
+/// Runs each source in turn in one session, and returns everything printed.
+fn t_session(sources: Vec<str>) -> str fails { std.sys.IoError, std.Malformed } {
+    provide { std.sys.Stdio.Capture } {
+        let session = Session.new()
+        for source in sources { t_step(mut session, source)? }
+        std.sys.Stdio.Capture.stdout_text()?
+    }
+}
+
+/// Runs one source in a new session.
+fn t_run(source: str) -> str fails { std.sys.IoError, std.Malformed } { t_session([source.clone()])? }
+
+// ---- AC8: values, operators and types ----
+
+test "AC8 print writes one value per line" {
+    assert t_run("print 1; print true; print false; print nil;")? == "1\ntrue\nfalse\nnil\n"
+    assert t_run(r#"print "hi there"; print ""; print "a\tb\"c\\";"#)? == "hi there\n\na\tb\"c\\\n"
+    assert t_run("")? == ""
+}
+
+test "AC8 an expression statement prints nothing" {
+    assert t_run("1 + 2; print 4;")? == "4\n"
+}
+
+test "AC8 integer arithmetic" {
+    assert t_run("print 2 + 3 * 4;")? == "14\n"
+    assert t_run("print (2 + 3) * 4;")? == "20\n"
+    assert t_run("print 10 - 4 - 3;")? == "3\n"
+    assert t_run("print 100 / 10 / 2;")? == "5\n"
+    assert t_run("print --5; print -(-5); print 2 - -3;")? == "5\n5\n5\n"
+}
+
+test "AC8 division rounds towards zero and % follows the left side" {
+    assert t_run("print 7 / 2; print -7 / 2; print 7 / -2; print -7 / -2;")? == "3\n-3\n-3\n3\n"
+    assert t_run("print 7 % 3; print -7 % 3; print 7 % -3; print -7 % -3;")? == "1\n-1\n1\n-1\n"
+}
+
+test "AC8 comparisons" {
+    assert t_run("print 1 < 2; print 2 < 2; print 2 <= 2; print 3 <= 2;")? == "true\nfalse\ntrue\nfalse\n"
+    assert t_run("print 2 > 1; print 2 > 2; print 2 >= 2; print 2 >= 3;")? == "true\nfalse\ntrue\nfalse\n"
+    assert t_run("print -1 < 0;")? == "true\n"
+}
+
+test "AC8 equality works on every type, and different types are never equal" {
+    assert t_run("print 1 == 1; print 1 != 1; print true == true; print nil == nil;")? == "true\nfalse\ntrue\ntrue\n"
+    assert t_run(r#"print "ab" == "ab"; print "ab" != "ac";"#)? == "true\ntrue\n"
+    assert t_run(r#"print 1 == true; print 0 == nil; print "1" == 1; print false != nil;"#)? == "false\nfalse\nfalse\ntrue\n"
+}
+
+test "AC8 strings join with +" {
+    assert t_run(r#"print "ab" + "cd" + "";"#)? == "abcd\n"
+}
+
+test "AC8 not" {
+    assert t_run("print !true; print !!true; print !(1 == 2);")? == "false\ntrue\ntrue\n"
+}
+
+test "AC8 wrong types are errors at the operator" {
+    assert t_run("print 1 + true;")? == "runtime error at 1:9: cannot apply '+' to int and bool\n"
+    assert t_run(r#"print "a" + 1;"#)? == "runtime error at 1:11: cannot apply '+' to string and int\n"
+    assert t_run(r#"print "a" - "b";"#)? == "runtime error at 1:11: cannot apply '-' to string and string\n"
+    assert t_run("print nil * 2;")? == "runtime error at 1:11: cannot apply '*' to nil and int\n"
+    assert t_run(r#"print "a" < "b";"#)? == "runtime error at 1:11: cannot apply '<' to string and string\n"
+    assert t_run("print 1 < 2 < 3;")? == "runtime error at 1:13: cannot apply '<' to bool and int\n"
+    assert t_run("print true / 0;")? == "runtime error at 1:12: cannot apply '/' to bool and int\n"
+    assert t_run("print -true;")? == "runtime error at 1:7: cannot apply '-' to bool\n"
+    assert t_run("print !0;")? == "runtime error at 1:7: cannot apply '!' to int\n"
+}
+
+test "AC8 the left side runs before the right side" {
+    assert t_run("print (1 / 0) + (1 + true);")? == "runtime error at 1:10: division by zero\n"
+    assert t_run("print (1 + true) + (1 / 0);")? == "runtime error at 1:10: cannot apply '+' to int and bool\n"
+}
+
+test "AC8 output before an error stays, and nothing after it runs" {
+    assert t_run("print 1;\nprint 2 +\n  nil;\nprint 3;")? == "1\nruntime error at 2:9: cannot apply '+' to int and nil\n"
+}
+
+test "AC8 nothing runs when there is a syntax error" {
+    assert t_run("print 1;\nprint 2")? == "syntax error at 2:8: expected ';', found end of input\n"
+}
+
+// ---- AC9: arithmetic errors ----
+
+test "AC9 dividing by zero" {
+    assert t_run("print 1 / 0;")? == "runtime error at 1:9: division by zero\n"
+    assert t_run("print 1 % 0;")? == "runtime error at 1:9: division by zero\n"
+    assert t_run("print 0 / 5;")? == "0\n"
+}
+
+test "AC9 the smallest and largest integers" {
+    assert t_run("print 9223372036854775807;")? == "9223372036854775807\n"
+    assert t_run("print -9223372036854775807 - 1;")? == "-9223372036854775808\n"
+    assert t_run("print -9223372036854775808;")? == "syntax error at 1:8: number is too large\n"
+}
+
+test "AC9 overflow is an error at the operator" {
+    assert t_run("print 9223372036854775807 + 1;")? == "runtime error at 1:27: integer overflow\n"
+    assert t_run("print -9223372036854775807 - 2;")? == "runtime error at 1:28: integer overflow\n"
+    assert t_run("print 4611686018427387904 * 2;")? == "runtime error at 1:27: integer overflow\n"
+    assert t_run("print -(-9223372036854775807 - 1);")? == "runtime error at 1:7: integer overflow\n"
+    assert t_run("print (-9223372036854775807 - 1) / -1;")? == "runtime error at 1:34: integer overflow\n"
+    assert t_run("print (-9223372036854775807 - 1) % -1;")? == "runtime error at 1:34: integer overflow\n"
+}
+
+// ---- AC10: short circuits ----
+
+test "AC10 and, or" {
+    assert t_run("print true && true; print true && false; print false && true;")? == "true\nfalse\nfalse\n"
+    assert t_run("print false || true; print false || false; print true || false;")? == "true\nfalse\ntrue\n"
+}
+
+test "AC10 the right side doesn't run when the left side decides" {
+    assert t_run("print false && 1 / 0 == 1;")? == "false\n"
+    assert t_run("print true || 1 / 0 == 1;")? == "true\n"
+    assert t_run("print false && 5;")? == "false\n"
+    assert t_run("print true && 1 / 0 == 1;")? == "runtime error at 1:17: division by zero\n"
+}
+
+test "AC10 both sides must be bool" {
+    assert t_run("print 1 && true;")? == "runtime error at 1:9: left side of '&&' must be bool, not int\n"
+    assert t_run("print nil || true;")? == "runtime error at 1:11: left side of '||' must be bool, not nil\n"
+    assert t_run("print true && 1;")? == "runtime error at 1:12: right side of '&&' must be bool, not int\n"
+    assert t_run(r#"print false || "x";"#)? == "runtime error at 1:13: right side of '||' must be bool, not string\n"
+}
+
+test "AC7 a chain of 1,000 operators runs" {
+    assert t_run("print 1${t_repeat(" + 1", 1000)};")? == "1001\n"
+}

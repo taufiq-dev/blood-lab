@@ -1,0 +1,145 @@
+/// Part F: AC16 and AC17, through an in-memory file and captured output. The tables come from a
+/// separate program written in Python. Needs: Parts A to E, parse_trace, run_trace, compare and
+/// run_file. Uses helpers from addr_tests.blood and policy_tests.blood.
+namespace vmem
+
+/// "r 4096, w 4100": the steps with decimal addresses, or the line of the error.
+fn t_steps(text: str) -> str {
+    let steps = try { parse_trace(text)? } catch { BadTrace { line } => return "bad line $line" }
+    let out = ""
+    for s in steps {
+        if !out.is_empty() { out.push(", ") }
+        out.push(match s.access { .Read => "r ", .Write => "w " })
+        out.push("${s.va}")
+    }
+    out
+}
+
+/// The copy loop from section 5 of the assignment.
+fn t_copy() -> str {
+    "# copy a[] to b[], one half page per turn
+r 0x00400000
+r 0x10000000
+r 0x00400004
+w 0x20000000
+w 0x7ffffff0
+
+r 0x00400010
+r 0x10000800
+w 0x20000800
+
+r 0x00400020
+r 0x10001000
+r 0x00400024
+w 0x20001000
+r 0x7ffffff0
+
+r 0x00400030
+r 0x10001800
+w 0x20001800
+"
+}
+
+/// Belady's string as a trace of reads.
+fn t_belady_trace() -> str {
+    let out = ""
+    for page in t_belady() { out.push("r 0x${page}000\n") }
+    out
+}
+
+/// The output of `run_file` on a file with this text.
+fn t_file(text: str, frames: u32, tlb_slots: u64) -> str
+    fails { std.sys.IoError, std.Malformed, BadTrace }
+{
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        std.sys.write_text("test.trace", text)?
+        run_file("test.trace", frames, tlb_slots)?
+        std.sys.Stdio.Capture.stdout_text()?
+    }
+}
+
+// ---- Parsing ----
+
+test "AC16 a trace is one access per line" {
+    assert t_steps("r 0x1000\nw 0x1004\n") == "r 4096, w 4100"
+    assert t_steps("r 0x1000\nw 0x1004") == "r 4096, w 4100"
+    assert t_steps("") == ""
+    assert t_steps("r 0x0") == "r 0"
+}
+
+test "AC16 blank lines, comments and extra spaces are ignored" {
+    assert t_steps("# start\n\n  r   0x10  \r\n\t# more\n   \nw\t0x20\n") == "r 16, w 32"
+}
+
+test "AC16 addresses are hexadecimal, with or without 0x" {
+    assert t_steps("r 10") == "r 16"
+    assert t_steps("r 0xDeadBeef") == "r 3735928559"
+    assert t_steps("w ffffffff") == "w 4294967295"
+    assert t_steps("w 0x00000001") == "w 1"
+}
+
+test "AC16 anything else is an error" {
+    for line in [
+        "r", "w ", "r 0x", "x 0x10", "R 0x10", "r0x10", "0x10", "r 0x10 0x20", "r 0xg", "r 1_0", "r +1",
+        "r -1", "r 0X10", "r 0x123456789", "r 000000001", "r 0x0x1", "read 0x10", "r 0x10 # note",
+        "\u{e9}", "r \u{e9}", "r\u{e9}",
+    ] {
+        assert t_steps(line) == "bad line 1"
+    }
+}
+
+test "AC16 the error names the first bad line, counting every line" {
+    assert t_steps("# one\n\nr 0x1000\nr 0x2000\nq 0x3000\nz\n") == "bad line 5"
+}
+
+// ---- Running ----
+
+test "F2 run_trace counts one policy" {
+    let steps = parse_trace(t_copy())?
+    let got = run_trace(steps, Config { frames: 3, tlb_slots: 2, policy: .Lru })
+    assert got == Counts { accesses: 16, tlb_hits: 2, faults: 11, evictions: 8, write_backs: 4 }
+    let opt = run_trace(steps, Config { frames: 3, tlb_slots: 2, policy: .Opt })
+    assert opt == Counts { accesses: 16, tlb_hits: 4, faults: 8, evictions: 5, write_backs: 2 }
+    assert run_trace([], Config { frames: 1, tlb_slots: 0, policy: .Clock }) == Counts {
+        accesses: 0, tlb_hits: 0, faults: 0, evictions: 0, write_backs: 0
+    }
+}
+
+test "AC17 the copy loop prints the table in section 5" {
+    let want = "accesses: 16 (11 reads, 5 writes)\npages: 6  frames: 3  TLB slots: 2\n\npolicy  faults  evictions  write-backs  TLB hits  fault rate\nFIFO        12          9            3         1       75.0%\nLRU         11          8            4         2       68.8%\nClock       13         10            4         2       81.3%\nOPT          8          5            2         4       50.0%\n"
+    assert compare(parse_trace(t_copy())?, 3, 2) == want
+    assert t_file(t_copy(), 3, 2)? == want
+}
+
+test "AC17 Belady's string prints the tables in section 5" {
+    let three = "accesses: 12 (12 reads, 0 writes)\npages: 5  frames: 3  TLB slots: 2\n\npolicy  faults  evictions  write-backs  TLB hits  fault rate\nFIFO         9          6            0         0       75.0%\nLRU         10          7            0         0       83.3%\nClock        9          6            0         0       75.0%\nOPT          7          4            0         0       58.3%\n"
+    assert t_file(t_belady_trace(), 3, 2)? == three
+    let four = "accesses: 12 (12 reads, 0 writes)\npages: 5  frames: 4  TLB slots: 2\n\npolicy  faults  evictions  write-backs  TLB hits  fault rate\nFIFO        10          6            0         0       83.3%\nLRU          8          4            0         0       66.7%\nClock       10          6            0         0       83.3%\nOPT          6          2            0         0       50.0%\n"
+    assert t_file(t_belady_trace(), 4, 2)? == four
+}
+
+test "F3 an empty trace has a fault rate of zero" {
+    let want = "accesses: 0 (0 reads, 0 writes)\npages: 0  frames: 8  TLB slots: 4\n\npolicy  faults  evictions  write-backs  TLB hits  fault rate\nFIFO         0          0            0         0        0.0%\nLRU          0          0            0         0        0.0%\nClock        0          0            0         0        0.0%\nOPT          0          0            0         0        0.0%\n"
+    assert compare([], 8, 4) == want
+    assert t_file("# nothing\n", 8, 4)? == want
+}
+
+test "F4 fault rates are rounded to one decimal, halves upwards" {
+    // 1 fault in 3 accesses, 2 in 3, and 1 in 16 (6.25%).
+    assert compare(parse_trace("r 0\nr 0\nr 0\n")?, 1, 0).contains(" 33.3%\n")
+    assert compare(parse_trace("r 0\nr 0\nr 1000\n")?, 1, 0).contains(" 66.7%\n")
+    let sixteen = parse_trace("r 0\n".repeat(16))?
+    assert compare(sixteen, 1, 0).contains(" 6.3%\n")
+}
+
+test "F5 a bad trace stops run_file before it prints" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        std.sys.write_text("bad.trace", "r 0x1000\noops\n")?
+        let got = try { run_file("bad.trace", 3, 2)?; "ran" } catch {
+            BadTrace { line } => "bad line $line"
+            _ => ?
+        }
+        assert got == "bad line 2"
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+    }
+}

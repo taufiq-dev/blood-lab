@@ -1,0 +1,123 @@
+/// Part E: AC18 and AC19, with files in memory and captured output.
+/// Uses helpers from pager_tests.blood. Needs: `run`.
+namespace pagedb
+
+/// Runs one command and returns "status|standard output|standard error". `line` is split at
+/// spaces, except that `_` stands for a space inside an argument.
+fn t_cli(line: str) -> str
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Stdio.CaptureControl }
+    fails { std.Malformed }
+{
+    std.sys.Stdio.Capture.clear_stdout()
+    std.sys.Stdio.Capture.clear_stderr()
+    let args = [a.replace("_", " ") for a in line.split(" ")]
+    let status = run(args)
+    "$status|${std.sys.Stdio.Capture.stdout_text()?}|${std.sys.Stdio.Capture.stderr_text()?}"
+}
+
+test "AC18 the sample session" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        assert t_cli("zoo.pdb put 7 seven")? == "0|inserted\n|"
+        assert t_cli("zoo.pdb put 3 three")? == "0|inserted\n|"
+        assert t_cli("zoo.pdb put 12 a_dozen")? == "0|inserted\n|"
+        assert t_cli("zoo.pdb put 3 drei")? == "0|updated\n|"
+        assert t_cli("zoo.pdb get 12")? == "0|a dozen\n|"
+        assert t_cli("zoo.pdb scan")? == "0|3 drei\n7 seven\n12 a dozen\n|"
+        assert t_cli("zoo.pdb scan 4 12")? == "0|7 seven\n12 a dozen\n|"
+        assert t_cli("zoo.pdb delete 7")? == "0|deleted\n|"
+        assert t_cli("zoo.pdb get 7")? == "1||not found\n"
+        assert t_cli("zoo.pdb delete 7")? == "1||not found\n"
+        assert t_cli("zoo.pdb stats")? == "0|keys 2\nheight 1\npages 2\n|"
+        assert t_cli("zoo.pdb check")? == "0|ok\n|"
+    }
+}
+
+test "Part E an empty scan prints nothing and succeeds" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        assert t_cli("a.pdb put 5 x")? == "0|inserted\n|"
+        assert t_cli("a.pdb scan 6 9")? == "0||"
+        assert t_cli("a.pdb scan 9 1")? == "0||"
+        assert t_cli("a.pdb scan 5 5")? == "0|5 x\n|"
+    }
+}
+
+test "E1 the largest key works" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        assert t_cli("a.pdb put 18446744073709551615 last")? == "0|inserted\n|"
+        assert t_cli("a.pdb put 0 first")? == "0|inserted\n|"
+        assert t_cli("a.pdb scan")? == "0|0 first\n18446744073709551615 last\n|"
+    }
+}
+
+test "E3 load reads lines from standard input" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.feed_text("5 five\n\n1 one and a bit\n5 cinq\n9 \n2 two")
+        assert t_cli("a.pdb load")? == "0|loaded 5\n|"
+        assert t_cli("a.pdb scan")? == "0|1 one and a bit\n2 two\n5 cinq\n9 \n|"
+        assert t_cli("a.pdb load")? == "0|loaded 0\n|"
+    }
+}
+
+test "E3 load stops at a bad line and keeps the lines before it" {
+    let long = "4 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+    for bad in ["x 4", "4", "-4 x", " 4 x", "18446744073709551616 x", long] {
+        provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+            std.sys.Stdio.Capture.feed_text("1 a\n2 b\n\n$bad\n5 e\n")
+            assert t_cli("a.pdb load")? == "1||error: line 4: expected KEY VALUE\n"
+            assert t_cli("a.pdb scan")? == "0|1 a\n2 b\n|"
+        }
+    }
+}
+
+test "AC19 arguments that make no sense give the usage and status 2" {
+    let lines: Vec<str> = ["a.pdb", "a.pdb fly", "a.pdb put", "a.pdb put 5", "a.pdb put 5 x y", "a.pdb put x y", "a.pdb get", "a.pdb get x", "a.pdb get -1", "a.pdb get 5 6", "a.pdb get 18446744073709551616", "a.pdb delete", "a.pdb delete five", "a.pdb scan 5", "a.pdb scan 5 x", "a.pdb scan 1 2 3", "a.pdb stats now", "a.pdb check 1", "a.pdb load 1"]
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        for line in lines { assert t_cli(line)?.starts_with("2||usage: pagedb FILE put KEY VALUE\n") }
+        assert run([]) == 2
+        assert !std.sys.Fs.exists("a.pdb")?
+    }
+}
+
+test "AC19 only put and load create a file" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        for line in ["a.pdb get 1", "a.pdb delete 1", "a.pdb scan", "a.pdb stats", "a.pdb check"] {
+            assert t_cli(line)? == "1||error: a.pdb: no such file\n"
+            assert !std.sys.Fs.exists("a.pdb")?
+        }
+        assert t_cli("a.pdb load")? == "0|loaded 0\n|"
+        assert t_cli("a.pdb stats")? == "0|keys 0\nheight 1\npages 2\n|"
+    }
+}
+
+test "AC19 a value that is too long" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        assert t_cli("a.pdb put 1 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx")? == "1||error: value is 60 bytes, the limit is 55\n"
+        assert !std.sys.Fs.exists("a.pdb")?
+        assert t_cli("a.pdb put 1 short")? == "0|inserted\n|"
+        assert t_cli("a.pdb put 1 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx")? == "1||error: value is 60 bytes, the limit is 55\n"
+        assert t_cli("a.pdb get 1")? == "0|short\n|"
+    }
+}
+
+test "AC19 damaged files are reported, and a refused file is never changed" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        assert t_cli("a.pdb put 1 x")? == "0|inserted\n|"
+        let good = std.sys.Fs.read("a.pdb")?
+        let cases: Vec<(u64, u8, str)> = [(0, 80, "not a pagedb file"), (8, 9, "unsupported version 9"), (24, 9, "damaged header"), (16, 3, "file is too short")]
+        for c in cases {
+            std.sys.Fs.write("a.pdb", good)?
+            t_patch("a.pdb", c.0, [c.1])?
+            let bad = std.sys.Fs.read("a.pdb")?
+            for line in ["a.pdb get 1", "a.pdb put 2 y", "a.pdb stats"] {
+                assert t_cli(line)? == "1||error: a.pdb: ${c.2}\n"
+            }
+            assert t_same(std.sys.Fs.read("a.pdb")?, bad)
+        }
+        std.sys.Fs.write("a.pdb", good)?
+        let zeros = [0u8 for _ in 0..4096u64]
+        t_patch("a.pdb", 4096, zeros)?
+        for line in ["a.pdb get 1", "a.pdb check", "a.pdb scan"] {
+            assert t_cli(line)? == "1||error: a.pdb: damaged page 1\n"
+        }
+    }
+}

@@ -1,0 +1,43 @@
+/// AC5: `count_sequences`, the strongest check on your move rules. Needs only Part A and
+/// `count_sequences`. Uses helpers from rules_tests.blood.
+namespace othello
+
+test "AC5 count_sequences from the opening, depths 0 to 5" {
+    let b = Board.new()
+    let want: Vec<u64> = [1, 4, 12, 56, 244, 1396]
+    for d in 0..6u64 { assert count_sequences(b, .Black, d) == want[d] }
+}
+
+test "AC5 count_sequences from the opening, depth 6" {
+    assert count_sequences(Board.new(), .Black, 6) == 8200
+}
+
+test "AC5 count_sequences from the opening, depth 7" {
+    assert count_sequences(Board.new(), .Black, 7) == 55092
+}
+
+test "B6 a pass counts as one move" {
+    let (b, _, _) = t_replay("c4 c3 e6 b4 a4 a5 c2 a3")
+    let black: Vec<u64> = [1, 1, 2, 8, 54, 349]
+    let white: Vec<u64> = [1, 2, 8, 54, 349, 2680]
+    for d in 0..6u64 {
+        assert count_sequences(b, .Black, d) == black[d]
+        assert count_sequences(b, .White, d) == white[d]
+    }
+}
+
+test "B6 a finished game counts as one sequence" {
+    let (over, _, _) = t_replay("d3 c3 f5 f4 f3 d2 d1 e3 b3")
+    for d in 0..5u64 { assert count_sequences(over, .White, d) == 1 }
+    let (near, _, _) = t_replay("d3 c3 f5 f4 f3 d2 d1 e3")
+    let want: Vec<u64> = [1, 6, 35, 220, 1848]
+    for d in 0..5u64 { assert count_sequences(near, .Black, d) == want[d] }
+}
+
+test "B6 a crowded middle game" {
+    let b = t_board("........\n.X.OX...\n..XO...O\n..OOXXXX\nXXXOXOX.\n...O.O.O\n.....O..\n.....O..")
+    assert count_sequences(b, .Black, 1) == 11
+    assert count_sequences(b, .Black, 2) == 145
+    assert count_sequences(b, .Black, 3) == 1673
+    assert count_sequences(b, .Black, 4) == 21234
+}

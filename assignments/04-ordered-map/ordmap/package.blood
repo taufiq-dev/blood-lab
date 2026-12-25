@@ -1,0 +1,6 @@
+Package {
+    name: "ordmap"
+    version: "0.1.0"
+    entry: "ordmap.main"
+    toolchain: "0.0.21"
+}

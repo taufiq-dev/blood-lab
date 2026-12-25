@@ -1,0 +1,93 @@
+/// Part A, second half: AC3 to AC5. The four traversals, on trees whose shape is fixed because
+/// insert_unbalanced never moves a node. Expected orders come from a separate Python program.
+/// Needs: everything in plain_tests.blood, Order and TreeMap.keys.
+namespace ordmap
+
+fn t_unbalanced(keys: Vec<i64>) -> TreeMap<i64, i64> {
+    let t = TreeMap.new<i64, i64>()
+    for k in keys { let _ = t.insert_unbalanced(k, k * 10) }
+    t
+}
+
+/// The next value of a simple random sequence, from 0 to 32767. The Python program uses the same.
+fn t_next(mut state: u64) -> i64 {
+    state = (state * 1103515245 + 12345) % 2147483648
+    (state / 65536).to_i64()
+}
+
+/// Folds a list into one number that depends on every item and on the order.
+fn t_digest(items: Vec<i64>) -> i64 {
+    let d = 0i64
+    for x in items { d = (d * 1000003 + x) % 1000000007 }
+    d
+}
+
+test "AC3 the four orders of the tree in the brief" {
+    let t = t_unbalanced([50, 30, 40, 70, 20, 60, 35, 80, 65, 45])
+    assert t.keys(.Pre) == [50, 30, 20, 40, 35, 45, 70, 60, 65, 80]
+    assert t.keys(.In) == [20, 30, 35, 40, 45, 50, 60, 65, 70, 80]
+    assert t.keys(.Post) == [20, 35, 45, 40, 30, 65, 60, 80, 70, 50]
+    assert t.keys(.Level) == [50, 30, 70, 20, 40, 60, 80, 35, 45, 65]
+}
+
+test "A6 an empty tree and a tree of one" {
+    let empty = TreeMap.new<i64, i64>()
+    let one = t_unbalanced([5])
+    for order in [Order.Pre, .In, .Post, .Level] {
+        assert empty.keys(order).is_empty()
+        assert one.keys(order) == [5]
+    }
+}
+
+test "A6 a repeated key appears once, in its first place" {
+    let t = t_unbalanced([2, 1, 3, 1, 2, 3, 3])
+    assert t.keys(.Pre) == [2, 1, 3]
+    assert t.keys(.Post) == [1, 3, 2]
+}
+
+test "AC4 sorted input makes a chain" {
+    let up: Vec<i64> = [k for k in 1..=2000i64]
+    let down: Vec<i64> = [2001 - k for k in 1..=2000i64]
+    let t = t_unbalanced(up)
+    assert t.keys(.Pre) == up
+    assert t.keys(.In) == up
+    assert t.keys(.Post) == down
+    assert t.keys(.Level) == up
+    let u = t_unbalanced(down)
+    assert u.keys(.Pre) == down
+    assert u.keys(.In) == up
+    assert u.keys(.Post) == up
+    assert u.keys(.Level) == down
+}
+
+test "AC5 2,000 random insertions match the Python program" {
+    let state = 2024u64
+    let t = TreeMap.new<i64, i64>()
+    for i in 0..2000i64 { let _ = t.insert_unbalanced(t_next(mut state), i) }
+    assert t.len() == 1931
+    assert t_digest(t.keys(.Pre)) == 746896113
+    assert t_digest(t.keys(.In)) == 99550878
+    assert t_digest(t.keys(.Post)) == 4590209
+    assert t_digest(t.keys(.Level)) == 439806436
+}
+
+test "A6 re-inserting in pre-order or level order rebuilds the same tree" (seed: u64) {
+    let state = seed + 1
+    let keys: Vec<i64> = [t_next(mut state) % 200 for _ in 0..100u64]
+    let t = t_unbalanced(keys)
+    let backwards = t.keys(.Post)
+    backwards.reverse()
+    for again in [t.keys(.Pre), t.keys(.Level), backwards] {
+        let copy = t_unbalanced(again)
+        assert copy.keys(.Pre) == t.keys(.Pre)
+        assert copy.keys(.Post) == t.keys(.Post)
+        assert copy.keys(.Level) == t.keys(.Level)
+    }
+}
+
+test "A6 traversals work for text keys" {
+    let t = TreeMap.new<str, bool>()
+    for w in ["m", "c", "x", "a", "d"] { let _ = t.insert_unbalanced(w.clone(), true) }
+    assert t.keys(.In) == ["a", "c", "d", "m", "x"]
+    assert t.keys(.Level) == ["m", "c", "x", "a", "d"]
+}

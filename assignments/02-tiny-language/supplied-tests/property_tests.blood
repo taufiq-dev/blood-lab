@@ -1,0 +1,245 @@
+/// AC15: random programs. Each test runs with several seeds.
+/// The generator builds the source, the expected tree text and the expected value side by side, so it
+/// is a second opinion on your lexer, parser and evaluator.
+/// Needs: all of Parts A, B and C. Uses helpers from expression_tests.blood and calculator_tests.blood.
+namespace tiny
+
+@derive(Eq)
+enum TValue { Int { value: i64 }, Bool { value: bool }, Problem { message: str } }
+
+/// One generated expression. `level` is how tightly its outermost operator binds: 1 for `||`, 6 for `*`,
+/// 7 for a prefix operator and 8 for a plain value.
+struct TCase { source: str, text: str, level: u64, value: TValue }
+
+const T_NAMES: str = "let a = 7; let b = -2; let big = 9223372036854775807; let yes = true;\n"
+
+/// Blank space of a random kind, or none.
+fn t_gap(mut random: std.Tape) -> str {
+    match random.pick(8) { 0 => "", 1 => "\n", 2 => " // note ; \" (\n", 3 => "\t", _ => " " }
+}
+
+fn t_plain(source: str, value: TValue) -> TCase {
+    TCase { source: source.clone(), text: source.clone(), level: 8, value: value.clone() }
+}
+
+fn t_number(mut random: std.Tape) -> TCase {
+    match random.pick(8) {
+        0 => t_plain("a", .Int(7))
+        1 => t_plain("b", .Int(-2))
+        2 => t_plain("big", .Int(9223372036854775807))
+        3 => t_plain("4611686018427387904", .Int(4611686018427387904))
+        _ => { let n = random.pick(12).to_i64(); t_plain("$n", .Int(n)) }
+    }
+}
+
+fn t_truth(mut random: std.Tape) -> TCase {
+    match random.pick(3) {
+        0 => t_plain("true", .Bool(true))
+        1 => t_plain("false", .Bool(false))
+        _ => t_plain("yes", .Bool(true))
+    }
+}
+
+/// `c` as an operand: in brackets when its level is below `floor`, and sometimes when it needn't be.
+fn t_operand(c: TCase, floor: u64, mut random: std.Tape) -> str {
+    if c.level < floor || random.pick(10) == 0 {
+        "(${t_gap(mut random)}${c.source}${t_gap(mut random)})"
+    } else {
+        c.source.clone()
+    }
+}
+
+fn t_prefix(op: str, c: TCase, value: TValue, mut random: std.Tape) -> TCase {
+    let operand = t_operand(c, 7, mut random)
+    TCase { source: "$op$operand", text: "($op${c.text})", level: 7, value: value.clone() }
+}
+
+fn t_infix(op: str, level: u64, l: TCase, r: TCase, value: TValue, mut random: std.Tape) -> TCase {
+    let left = t_operand(l, level, mut random)
+    let right = t_operand(r, level + 1, mut random)
+    let source = "$left${t_gap(mut random)}$op${t_gap(mut random)}$right"
+    TCase { source, text: "(${l.text} $op ${r.text})", level, value: value.clone() }
+}
+
+fn t_problem(message: str) -> TValue { TValue.Problem { message: message.clone() } }
+
+fn t_arithmetic(op: str, a: i64, b: i64) -> TValue {
+    try {
+        let n = match op {
+            "+" => a.checked_add(b)?
+            "-" => a.checked_sub(b)?
+            "*" => a.checked_mul(b)?
+            "/" => a.checked_div(b)?
+            _ => a.checked_rem(b)?
+        }
+        TValue.Int { value: n }
+    } catch {
+        std.Overflow { .. } => t_problem("integer overflow")
+        std.DivByZero { .. } => t_problem("division by zero")
+    }
+}
+
+/// An expression whose value is an int, or an arithmetic error.
+fn t_int(mut random: std.Tape, depth: u64) -> TCase {
+    if depth == 0 || random.pick(5) == 0 { return t_number(mut random) }
+    if random.pick(5) == 0 {
+        let c = t_int(mut random, depth - 1)
+        let value: TValue = match c.value { .Int(n) => t_arithmetic("-", 0, n), _ => c.value.clone() }
+        return t_prefix("-", c, value, mut random)
+    }
+    let l = t_int(mut random, depth - 1)
+    let r = t_int(mut random, depth - 1)
+    let pick = random.pick(5)
+    let op = match pick { 0 => "+", 1 => "-", 2 => "*", 3 => "/", _ => "%" }
+    let value: TValue = match l.value {
+        .Int(a) => match r.value { .Int(b) => t_arithmetic(op, a, b), _ => r.value.clone() }
+        _ => l.value.clone()
+    }
+    t_infix(op, if pick < 2 { 5 } else { 6 }, l, r, value, mut random)
+}
+
+/// An expression whose value is a bool, or an arithmetic error.
+fn t_bool(mut random: std.Tape, depth: u64) -> TCase {
+    if depth == 0 || random.pick(6) == 0 { return t_truth(mut random) }
+    let kind = random.pick(4)
+    if kind == 0 {
+        let c = t_bool(mut random, depth - 1)
+        let value: TValue = match c.value { .Bool(x) => .Bool(!x), _ => c.value.clone() }
+        return t_prefix("!", c, value, mut random)
+    }
+    if kind == 1 {
+        let l = t_bool(mut random, depth - 1)
+        let r = t_bool(mut random, depth - 1)
+        let and = random.pick(2) == 0
+        let value: TValue = match l.value { .Bool(x) if x == and => r.value.clone(), _ => l.value.clone() }
+        return t_infix(if and { "&&" } else { "||" }, if and { 2 } else { 1 }, l, r, value, mut random)
+    }
+    let l = t_int(mut random, depth - 1)
+    let r = t_int(mut random, depth - 1)
+    let pick = random.pick(6)
+    let op = match pick { 0 => "==", 1 => "!=", 2 => "<", 3 => "<=", 4 => ">", _ => ">=" }
+    let value: TValue = match l.value {
+        .Int(a) => match r.value {
+            .Int(b) => .Bool(match pick { 0 => a == b, 1 => a != b, 2 => a < b, 3 => a <= b, 4 => a > b, _ => a >= b })
+            _ => r.value.clone()
+        }
+        _ => l.value.clone()
+    }
+    t_infix(op, if pick < 2 { 3 } else { 4 }, l, r, value, mut random)
+}
+
+fn t_any(mut random: std.Tape, depth: u64) -> TCase {
+    if random.pick(2) == 0 { t_int(mut random, depth) } else { t_bool(mut random, depth) }
+}
+
+test "AC15 random expressions: brackets follow the precedence table" (seed: u64) {
+    let random = std.tape.fresh(seed)
+    for _ in 0..60u64 {
+        let c = t_any(mut random, 5)
+        assert t_tree("${c.source};") == "${c.text};\n"
+        assert t_tree("${c.text};") == "${c.text};\n"
+    }
+}
+
+test "AC15 random expressions: values match the generator's" (seed: u64) {
+    let random = std.tape.fresh(seed)
+    for _ in 0..60u64 {
+        let c = t_any(mut random, 4)
+        let out = t_run("${T_NAMES}print ${c.source};")?
+        let good = match c.value {
+            .Int(n) => out == "$n\n"
+            .Bool(x) => out == "$x\n"
+            .Problem(message) => out.starts_with("runtime error at ") && out.ends_with(": $message\n")
+        }
+        std.test.assert_eq("print ${c.source}; gave $out", good, true)
+    }
+}
+
+// ---- Whole programs ----
+
+/// A block of up to three random statements: its source, and its text at `depth`.
+fn t_block(mut random: std.Tape, depth: u64, in_function: bool) -> (str, str) {
+    let source = "{${t_gap(mut random)}"
+    let text = "{\n"
+    for _ in 0..random.pick(4) {
+        let (s, t) = t_statement(mut random, depth + 1, in_function)
+        source.push(s)
+        text.push(t)
+    }
+    source.push("}")
+    text.push("${t_repeat("    ", depth)}}")
+    (source, text)
+}
+
+fn t_if(mut random: std.Tape, depth: u64, in_function: bool) -> (str, str) {
+    let c = t_bool(mut random, 2)
+    let (s, t) = t_block(mut random, depth, in_function)
+    let source = "if ${c.source} $s"
+    let text = "if ${c.text} $t"
+    let pick = random.pick(3)
+    if pick == 0 {
+        let (s2, t2) = t_block(mut random, depth, in_function)
+        source.push(" else $s2")
+        text.push(" else $t2")
+    }
+    if pick == 1 && depth < 4 {
+        let (s2, t2) = t_if(mut random, depth + 1, in_function)
+        let pad = t_repeat("    ", depth)
+        source.push(" else $s2")
+        text.push(" else {\n$pad    $t2\n$pad}")
+    }
+    (source, text)
+}
+
+/// One random statement with its new line: the source, and the text at `depth`.
+fn t_statement(mut random: std.Tape, depth: u64, in_function: bool) -> (str, str) {
+    let c = t_any(mut random, 2)
+    let (source, text) = match random.pick(if depth < 3 { 9 } else { 6 }) {
+        0 => ("let v = ${c.source};", "let v = ${c.text};")
+        1 => ("v=${c.source};", "v = ${c.text};")
+        2 => ("print ${c.source} ;", "print ${c.text};")
+        3 => ("g(${c.source},h( ));", "g(${c.text}, h());")
+        4 => if in_function { ("return ${c.source};", "return ${c.text};") } else { ("nil;", "nil;") }
+        5 => if in_function { ("return;", "return nil;") } else { ("\"\\\"\";", "\"\\\"\";") }
+        6 => {
+            let (s, t) = t_block(mut random, depth, in_function)
+            ("while ${c.source} $s", "while ${c.text} $t")
+        }
+        7 => t_block(mut random, depth, in_function)
+        _ => t_if(mut random, depth, in_function)
+    }
+    let gap = t_gap(mut random)
+    ("$source$gap", "${t_repeat("    ", depth)}$text\n")
+}
+
+test "AC15 random programs: parse then print gives the expected text, twice" (seed: u64) {
+    let random = std.tape.fresh(seed)
+    for _ in 0..30u64 {
+        let source = ""
+        let text = ""
+        for i in 0..4u64 {
+            if random.pick(4) == 0 {
+                let (s, t) = t_block(mut random, 0, true)
+                source.push("fn f$i( x,y${t_gap(mut random)}) $s")
+                text.push("fn f$i(x, y) $t\n")
+            } else {
+                let (s, t) = t_statement(mut random, 0, false)
+                source.push(s)
+                text.push(t)
+            }
+        }
+        assert t_tree(source) == text
+        assert t_tree(text) == text
+    }
+}
+
+test "AC15 random junk gives a tree or a syntax error, never a crash" (seed: u64) {
+    let random = std.tape.fresh(seed)
+    let parts = ["let ", "x", "=", "1", ";", "(", ")", "{", "}", "if ", "else ", "while ", "fn ", "f", ",", "+", "-", "!", "<", "&&", "return ", "print ", "\"", "\\", "\n", "\u{e9}", "&", "//", " "]
+    for _ in 0..300u64 {
+        let source = ""
+        for _ in 0..random.pick(14) { source.push(parts[random.pick(parts.len())]) }
+        let out = t_tree(source)
+        assert out.starts_with("syntax error at ") || t_tree(out) == out
+    }
+}

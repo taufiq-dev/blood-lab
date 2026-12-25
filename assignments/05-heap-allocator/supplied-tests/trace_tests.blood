@@ -1,0 +1,145 @@
+/// Part E: AC15 to AC17. Needs: Op, Step, Problem, TraceError, parse_trace, TraceError.message,
+/// Replay.new, step, heap and stats, Stats and Stats.report.
+/// Uses helpers from block_tests.blood and check_tests.blood.
+namespace heap
+
+/// Parsed steps as text, such as "1:a0,24 3:f0", or the message of the error.
+fn t_parse(text: str) -> str {
+    let steps = try { parse_trace(text)? } catch { e => return e.message() }
+    let out = ""
+    for s in steps {
+        if !out.is_empty() { out.push(" ") }
+        out.push(match s.op {
+            .Alloc { id, size } => "${s.line}:a$id,$size"
+            .Free { id } => "${s.line}:f$id"
+            .Realloc { id, size } => "${s.line}:r$id,$size"
+        })
+    }
+    out
+}
+
+/// Replays a whole trace. Returns the report, or the message of the error.
+fn t_replay(fit: Fit, capacity: u64, text: str) -> str fails { BadCapacity } {
+    let r = Replay.new(capacity, fit)?
+    try {
+        for s in parse_trace(text)? { let _ = r.step(s)? }
+    } catch { e => return e.message() }
+    r.stats().report()
+}
+
+/// The demo trace from section 6 of the brief.
+fn t_demo() -> str {
+    "# two holes, two requests\na 0 100\na 1 24\na 2 40\na 3 24\nf 0\nf 2\na 4 40\na 5 100\nr 1 60\nf 3\n"
+}
+
+fn t_syntax(line: u64) -> str { "line $line: expected \"a ID SIZE\", \"r ID SIZE\" or \"f ID\"" }
+
+// ---- Parsing ----
+
+test "AC15 parse_trace reads the three kinds of step" {
+    assert t_parse("a 0 24\nr 0 60\nf 0\n") == "1:a0,24 2:r0,60 3:f0"
+    assert t_parse(t_demo()) == "2:a0,100 3:a1,24 4:a2,40 5:a3,24 6:f0 7:f2 8:a4,40 9:a5,100 10:r1,60 11:f3"
+}
+
+test "AC15 blank lines and comments are skipped but counted" {
+    assert t_parse("") == ""
+    assert t_parse("\n\n# a 1 2\n   # f 3\n\t\na 7 1") == "6:a7,1"
+}
+
+test "AC15 extra spaces, tabs and Windows line endings are fine" {
+    assert t_parse("  a   0\t24  \r\nf 0\r\n") == "1:a0,24 2:f0"
+}
+
+test "AC15 numbers can use all 64 bits" {
+    assert t_parse("a 18446744073709551615 007") == "1:a18446744073709551615,7"
+}
+
+test "AC15 a malformed line names its line number" {
+    let bad = ["a", "a 1", "a 1 2 3", "f", "f 1 2", "r 1", "x 1 2", "A 1 2", "a1 2", "a 1 2 # note", "a -1 2", "a 1 -2", "a 1 +2", "a 1 2.5", "a one 2", "a 1 18446744073709551616", "f \u{e9}", "\u{e9} 1"]
+    for line in bad {
+        assert t_parse(line) == t_syntax(1)
+        assert t_parse("# first\na 0 1\n\n$line\nf 0\n") == t_syntax(4)
+    }
+}
+
+// ---- Replaying ----
+
+test "AC16 a replay returns the address of each block" {
+    let r = Replay.new(640, .Best)?
+    let out = ""
+    for s in parse_trace(t_demo())? {
+        out.push(match r.step(s)? { .Some(addr) => "$addr ", .None => "- " })
+    }
+    assert out == "16 144 192 256 - - 192 16 304 - "
+    assert r.heap().map() == "|#######|..|###|..|####|..............."
+    assert t_check(r.heap()) == "sound"
+}
+
+test "AC16 each problem has its own message" {
+    assert t_replay(.First, 256, "a 0 10\na 0 20\n")? == "line 2: block 0 is already live"
+    assert t_replay(.First, 256, "f 7\n")? == "line 1: block 7 is not live"
+    assert t_replay(.First, 256, "a 7 1\nf 7\nr 7 5\n")? == "line 3: block 7 is not live"
+    assert t_replay(.First, 256, "a 7 1\nf 7\n\nf 7\n")? == "line 4: block 7 is not live"
+    assert t_replay(.First, 256, "a 0 100\na 1 100\n")? == "line 2: out of memory"
+    assert t_replay(.First, 256, "a 0 100\nr 0 1000\n")? == "line 2: out of memory"
+    assert t_replay(.First, 256, "a 0 0\n")? == "line 1: a block can't have size 0"
+    assert t_replay(.First, 256, "a 0 1\nr 0 0\n")? == "line 2: a block can't have size 0"
+}
+
+test "AC16 a heap error keeps its cause" {
+    let r = Replay.new(256, .First)?
+    let got = try { let _ = r.step(Step { line: 9, op: .Alloc { id: 1, size: 500 } })?; "ran" } catch {
+        TraceError { line, problem: .Heap { error } } => "$line ${t_error(error)}"
+        _ => ?
+    }
+    assert got == "9 full"
+}
+
+test "AC16 an id can be used again after it is freed" {
+    let r = Replay.new(256, .First)?
+    for s in parse_trace("a 1 10\nf 1\na 1 50\nf 1\na 1 20")? { let _ = r.step(s)? }
+    assert r.stats().live == 1
+    assert r.stats().requested == 20
+}
+
+test "AC16 a failed step isn't counted" {
+    let r = Replay.new(256, .First)?
+    let _ = r.step(Step { line: 1, op: .Alloc { id: 1, size: 50 } })?
+    let before = r.stats()
+    for op in [Op.Alloc { id: 2, size: 500 }, .Alloc { id: 1, size: 5 }, .Free { id: 3 }, .Realloc { id: 1, size: 500 }, .Realloc { id: 1, size: 0 }] {
+        let failed = try { let _ = r.step(Step { line: 2, op })?; false } catch { TraceError { .. } => true }
+        assert failed
+        assert r.stats() == before
+    }
+}
+
+// ---- Statistics ----
+
+test "AC17 the numbers after the demo trace" {
+    let r = Replay.new(640, .Best)?
+    for s in parse_trace(t_demo())? { let _ = r.step(s)? }
+    assert r.stats() == Stats { ops: 10, moved: 1, live: 3, requested: 200, used: 272, free: 352, free_blocks: 3, largest: 256, peak: 224, high: 376 }
+}
+
+test "AC17 the report for each fit" {
+    assert t_replay(.First, 640, t_demo())? == "operations: 10\nmoved: 0\nlive blocks: 3\nrequested bytes: 200\nused bytes: 272\nfree bytes: 352\nfree blocks: 3\nlargest free: 208\npeak requested: 224\nhigh water: 424\nutilisation: 52.8%\ninternal fragmentation: 26.4%\nexternal fragmentation: 40.9%\n"
+    assert t_replay(.Best, 640, t_demo())? == "operations: 10\nmoved: 1\nlive blocks: 3\nrequested bytes: 200\nused bytes: 272\nfree bytes: 352\nfree blocks: 3\nlargest free: 256\npeak requested: 224\nhigh water: 376\nutilisation: 59.5%\ninternal fragmentation: 26.4%\nexternal fragmentation: 27.2%\n"
+    assert t_replay(.Next, 640, t_demo())? == "operations: 10\nmoved: 0\nlive blocks: 3\nrequested bytes: 200\nused bytes: 272\nfree bytes: 352\nfree blocks: 3\nlargest free: 144\npeak requested: 224\nhigh water: 488\nutilisation: 45.9%\ninternal fragmentation: 26.4%\nexternal fragmentation: 59.0%\n"
+}
+
+test "AC17 an empty trace divides by nothing" {
+    assert t_replay(.First, 256, "# nothing\n")? == "operations: 0\nmoved: 0\nlive blocks: 0\nrequested bytes: 0\nused bytes: 0\nfree bytes: 240\nfree blocks: 1\nlargest free: 240\npeak requested: 0\nhigh water: 0\nutilisation: 0.0%\ninternal fragmentation: 0.0%\nexternal fragmentation: 0.0%\n"
+}
+
+test "AC17 a heap with no free block" {
+    assert t_replay(.First, 80, "a 0 17\n")? == "operations: 1\nmoved: 0\nlive blocks: 1\nrequested bytes: 17\nused bytes: 64\nfree bytes: 0\nfree blocks: 0\nlargest free: 0\npeak requested: 17\nhigh water: 72\nutilisation: 23.6%\ninternal fragmentation: 73.4%\nexternal fragmentation: 0.0%\n"
+}
+
+test "AC17 percentages round down" {
+    assert t_replay(.First, 4096, "a 0 1\na 1 333\na 2 7\na 3 99\nf 1\n")? == "operations: 5\nmoved: 0\nlive blocks: 3\nrequested bytes: 107\nused bytes: 192\nfree bytes: 3888\nfree blocks: 2\nlargest free: 3536\npeak requested: 440\nhigh water: 552\nutilisation: 79.7%\ninternal fragmentation: 44.2%\nexternal fragmentation: 9.0%\n"
+    assert t_replay(.First, 4096, "a 0 48\na 1 48\na 2 48\nf 0\n")? == "operations: 4\nmoved: 0\nlive blocks: 2\nrequested bytes: 96\nused bytes: 128\nfree bytes: 3952\nfree blocks: 2\nlargest free: 3888\npeak requested: 144\nhigh water: 200\nutilisation: 72.0%\ninternal fragmentation: 25.0%\nexternal fragmentation: 1.6%\n"
+}
+
+test "AC17 the peaks are kept after everything is freed" {
+    assert t_replay(.Next, 4096, "a 0 1000\na 1 500\nr 0 100\nr 1 2000\nf 0\nf 1\na 0 8\nf 0\n")? == "operations: 8\nmoved: 0\nlive blocks: 0\nrequested bytes: 0\nused bytes: 0\nfree bytes: 4080\nfree blocks: 1\nlargest free: 4080\npeak requested: 2100\nhigh water: 3048\nutilisation: 68.8%\ninternal fragmentation: 0.0%\nexternal fragmentation: 0.0%\n"
+}

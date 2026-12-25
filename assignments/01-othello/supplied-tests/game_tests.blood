@@ -1,0 +1,104 @@
+/// Part C with two human players: AC6 to AC10 through the real game loop, with typed input and
+/// captured output. The computer player has its own file, computer_tests.blood.
+namespace othello
+
+/// Runs a game on `input` and returns everything it printed.
+fn t_run(input: str, black: Player, white: Player) -> str
+    fails { std.sys.IoError, std.Malformed, std.io.TooLong }
+{
+    provide { std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.feed_text(input)
+        run_game(black, white)?
+        std.sys.Stdio.Capture.stdout_text()?
+    }
+}
+
+fn t_humans(input: str) -> str fails { std.sys.IoError, std.Malformed, std.io.TooLong } {
+    t_run(input, .Human, .Human)?
+}
+
+/// "d3 c3" to "d3\nc3\n".
+fn t_lines(moves: str) -> str { "${moves.replace(" ", "\n")}\n" }
+
+fn t_times(text: str, part: str) -> u64 { text.split(part).len() - 1 }
+
+test "C1 the first turn matches the sample" {
+    let want = "  a b c d e f g h\n1 . . . . . . . .\n2 . . . . . . . .\n3 . . . * . . . .\n4 . . * O X . . .\n5 . . . X O * . .\n6 . . . . * . . .\n7 . . . . . . . .\n8 . . . . . . . .\nBlack (X): 2  White (O): 2\nBlack (X) to move: "
+    assert t_humans("quit\n")?.starts_with(want)
+}
+
+test "C1 the second turn matches the sample" {
+    let want = "3 . . * X * . . .\n4 . . . X X . . .\n5 . . * X O . . .\n6 . . . . . . . .\n7 . . . . . . . .\n8 . . . . . . . .\nBlack (X): 4  White (O): 1\nWhite (O) to move: "
+    assert t_humans("d3\nquit\n")?.contains(want)
+}
+
+test "AC7 the nine-move game ends with the sample's final screen" {
+    let out = t_humans(t_lines("d3 c3 f5 f4 f3 d2 d1 e3 b3"))?
+    let want = "  a b c d e f g h\n1 . . . X . . . .\n2 . . . X . . . .\n3 . X X X X X . .\n4 . . . X X X . .\n5 . . . X X X . .\n6 . . . . . . . .\n7 . . . . . . . .\n8 . . . . . . . .\nBlack (X): 13  White (O): 0\nGame over: Black wins 13-0.\n"
+    assert out.ends_with(want)
+    assert !out.contains("Game abandoned.")
+}
+
+test "C5 a White win shows White's score first" {
+    let out = t_humans(t_lines("d3 c3 c4 e3 d2 c1 c2 c5 d6 d7"))?
+    assert out.ends_with("Black (X): 0  White (O): 14\nGame over: White wins 14-0.\n")
+}
+
+test "C5 a draw" {
+    let out = t_humans(t_lines("d3 c5 f6 e3 f3 g7 c6 f2 e6 c3 b5 f5 g5 g6 g4 g3 e2 f4 b3 a3 h2 h3 h8 e7 d6 f1 b2 b7 d7 d8 b4 h1 e1 c1 c2 a5 a1 b1 a4 d2 h5 b6 f7 h6 h7 d1 a2 g8 f8 e8 a7 c4 c8 a6 c7 a8 h4 b8 g1 g2"))?
+    assert out.ends_with("Game over: draw 32-32.\n")
+}
+
+test "AC6 a forced pass is announced once and White moves next" {
+    let out = t_humans(t_lines("c4 c3 e6 b4 a4 a5 c2 a3"))?
+    assert t_times(out, "Black (X) has no legal move and passes.\n") == 1
+    let after = out.split("Black (X) has no legal move and passes.\n")
+    assert after[1].contains("White (O) to move: ")
+    assert !after[1].contains("Black (X) to move: ")
+}
+
+test "C3 seven passes in one game" {
+    let out = t_humans(t_lines("c4 e3 f4 g3 e2 e1 f3 c5 f5 b4 e6 f7 d3 g5 h3 d2 f6 g2 f1 g7 a4 g1 b6 g6 d1 h1 d6 b3 h5 c3 b2 g4 d7 c1 c2 a3 h7 b1 f8 a5 h6 g8 a2 d8 a1 e7 e8 b5 c7 a7 h4 b8 h8 a6 c8 b7 a8 h2 f2 c6"))?
+    assert t_times(out, "White (O) has no legal move and passes.\n") == 7
+    assert out.ends_with("Game over: Black wins 56-8.\n")
+}
+
+test "AC8 quit stops the game" {
+    let out = t_humans("quit\nd3\n")?
+    assert out.ends_with("Game abandoned.\n")
+    assert !out.contains("Game over")
+    assert !out.contains("White (O) to move: ")
+}
+
+test "AC8 end of input stops the game" {
+    assert t_humans("")?.ends_with("Game abandoned.\n")
+    assert t_humans("d3\n")?.ends_with("Game abandoned.\n")
+}
+
+test "a last line without a newline still counts" {
+    assert t_humans("d3")?.contains("White (O) to move: ")
+}
+
+test "AC9 capitals, spaces and Windows line endings work" {
+    for line in ["D3\n", " d3 \n", "d3\r\n"] {
+        let out = t_humans(line)?
+        assert out.contains("Black (X): 4  White (O): 1\n")
+        assert !out.contains("Enter a square")
+    }
+}
+
+test "AC10 bad input asks the same player again" {
+    let out = t_humans("\nz9\na0\na9\nd33\n3d\n\u{e9}\nd3\n")?
+    assert t_times(out, "Enter a square such as d3, or quit.\n") == 7
+    assert t_times(out, "Black (X) to move: ") == 8
+    assert t_times(out, "White (O) to move: ") == 1
+    assert out.contains("Black (X): 4  White (O): 1\n")
+}
+
+test "C2 an illegal move names the square and asks again" {
+    let out = t_humans("a1\nd4\nD3\n")?
+    assert out.contains("a1 is not a legal move.\n")
+    assert out.contains("d4 is not a legal move.\n")
+    assert t_times(out, "Black (X) to move: ") == 3
+    assert t_times(out, "White (O) to move: ") == 1
+}

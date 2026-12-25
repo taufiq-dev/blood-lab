@@ -1,0 +1,203 @@
+/// Part B, first half: AC6 to AC8. Tests your rule checker before anything relies on it: first
+/// on trees broken by hand, then on every coloured tree of up to seven nodes.
+/// Needs: Colour, Shape, Shape.height, RuleError, check_rules, TreeMap.shape.
+/// Uses helpers from traversal_tests.blood.
+namespace ordmap
+
+// ---- Building trees by hand ----
+
+fn t_red(key: i64, move left: Shape, move right: Shape) -> Shape {
+    .Node { key, colour: .Red, left: move left, right: move right }
+}
+
+fn t_black(key: i64, move left: Shape, move right: Shape) -> Shape {
+    .Node { key, colour: .Black, left: move left, right: move right }
+}
+
+fn t_red1(key: i64) -> Shape { t_red(key, .Empty, .Empty) }
+fn t_black1(key: i64) -> Shape { t_black(key, .Empty, .Empty) }
+
+/// "ok 2" for a legal tree of black height 2, or the name of the broken rule.
+fn t_verdict(s: Shape) -> str {
+    try { "ok ${check_rules(s)?}" } catch {
+        RuleError.KeyOrder => "KeyOrder"
+        RuleError.RedRoot => "RedRoot"
+        RuleError.RedRed => "RedRed"
+        RuleError.BlackHeight => "BlackHeight"
+    }
+}
+
+/// The tree as text without colours, such as "(. 1 (. 2 .))". A dot is an empty place.
+fn t_text(s: Shape) -> str {
+    match s {
+        .Empty => "."
+        .Node { key, left, right, .. } => "(${t_text(left)} $key ${t_text(right)})"
+    }
+}
+
+// ---- Height ----
+
+test "B2 height counts levels of nodes" {
+    assert Shape.Empty.height() == 0
+    assert t_black1(1).height() == 1
+    assert t_black(2, t_red1(1), .Empty).height() == 2
+    assert t_black(2, .Empty, t_red1(3)).height() == 2
+    assert t_black(1, .Empty, t_red(2, .Empty, t_red(3, .Empty, t_red1(4)))).height() == 4
+    assert t_black(9, t_red(5, t_red1(1), .Empty), t_red1(10)).height() == 3
+}
+
+// ---- Legal trees ----
+
+test "AC6 legal trees pass, with their black height" {
+    assert t_verdict(.Empty) == "ok 0"
+    assert t_verdict(t_black1(1)) == "ok 1"
+    assert t_verdict(t_black(2, t_red1(1), t_red1(3))) == "ok 1"
+    assert t_verdict(t_black(2, t_black1(1), t_black1(3))) == "ok 2"
+    assert t_verdict(t_black(2, t_black1(1), t_red(6, t_black1(4), t_black(8, t_red1(7), .Empty)))) == "ok 2"
+    assert t_verdict(t_black(-5, t_red1(-9), .Empty)) == "ok 1"
+}
+
+// ---- One broken rule at a time ----
+
+test "AC6 KeyOrder: children on the wrong side" {
+    assert t_verdict(t_black(2, t_red1(3), .Empty)) == "KeyOrder"
+    assert t_verdict(t_black(2, .Empty, t_red1(1))) == "KeyOrder"
+    assert t_verdict(t_black(2, t_red1(3), t_red1(1))) == "KeyOrder"
+}
+
+test "AC6 KeyOrder: the same key twice" {
+    assert t_verdict(t_black(2, t_red1(2), .Empty)) == "KeyOrder"
+    assert t_verdict(t_black(2, .Empty, t_red1(2))) == "KeyOrder"
+}
+
+test "AC6 KeyOrder: a grandchild that is right for its parent and wrong for the root" {
+    let left = t_red(5, t_black1(3), t_black1(12))
+    assert t_verdict(t_black(10, move left, t_black1(20))) == "KeyOrder"
+    let right = t_red(20, t_black1(8), t_black1(30))
+    assert t_verdict(t_black(10, t_black1(5), move right)) == "KeyOrder"
+}
+
+test "AC6 RedRoot" {
+    assert t_verdict(t_red1(1)) == "RedRoot"
+    assert t_verdict(t_red(2, t_black1(1), t_black1(3))) == "RedRoot"
+}
+
+test "AC6 RedRed: on either side, and deep in the tree" {
+    assert t_verdict(t_black(3, t_red(2, t_red1(1), .Empty), .Empty)) == "RedRed"
+    assert t_verdict(t_black(1, .Empty, t_red(2, .Empty, t_red1(3)))) == "RedRed"
+    let deep = t_red(6, t_black1(5), t_black(8, t_red(7, .Empty, .Empty), t_red(9, .Empty, t_red1(10))))
+    assert t_verdict(t_black(4, t_black1(2), move deep)) == "RedRed"
+}
+
+test "AC6 BlackHeight: a short side, and two sides that differ lower down" {
+    assert t_verdict(t_black(2, t_black1(1), .Empty)) == "BlackHeight"
+    assert t_verdict(t_black(2, .Empty, t_black1(3))) == "BlackHeight"
+    assert t_verdict(t_black(2, t_black1(1), t_red1(3))) == "BlackHeight"
+    let lower = t_red(6, t_black1(5), t_black(8, t_black1(7), t_black1(9)))
+    assert t_verdict(t_black(4, t_black1(2), move lower)) == "BlackHeight"
+}
+
+test "B4 a tree that breaks several rules reports the first in the table" {
+    assert t_verdict(t_red(2, t_red1(3), .Empty)) == "KeyOrder"
+    assert t_verdict(t_red(2, t_red1(1), t_black1(3))) == "RedRoot"
+    assert t_verdict(t_black(3, t_red(2, t_red1(1), .Empty), t_black1(4))) == "RedRed"
+}
+
+// ---- Every small tree ----
+
+/// How many plain shapes have `n` nodes: 1, 1, 2, 5, 14, 42, 132, 429.
+fn t_shapes(n: u64) -> u64 {
+    let total = if n == 0 { 1u64 } else { 0 }
+    for left in 0..n { total += t_shapes(left) * t_shapes(n - 1 - left) }
+    total
+}
+
+/// Shape number `pick` of the `n`-node trees, with keys from `keys` in order starting at `from`.
+/// `paint` gives the colours, one bit for each key position: 1 is red.
+fn t_build(n: u64, pick: u64, paint: u64, keys: Vec<i64>, from: u64) -> Shape {
+    if n == 0 { return .Empty }
+    let left = 0u64
+    let rest = pick
+    loop {
+        let group = t_shapes(left) * t_shapes(n - 1 - left)
+        if rest < group { break }
+        rest -= group
+        left += 1
+    }
+    let ways = t_shapes(n - 1 - left)
+    let at = from + left
+    let colour = if (paint >> at) & 1 == 1 { Colour.Red } else { Colour.Black }
+    .Node {
+        key: keys[at],
+        colour,
+        left: t_build(left, rest / ways, paint, keys, from),
+        right: t_build(n - 1 - left, rest % ways, paint, keys, at + 1),
+    }
+}
+
+/// [legal, RedRoot, RedRed, BlackHeight, black heights of the legal trees added up].
+fn t_census(n: u64) -> Vec<u64> needs { std.test.Asserts } {
+    let keys: Vec<i64> = [i.to_i64() for i in 1..=n]
+    let counts: Vec<u64> = [0, 0, 0, 0, 0]
+    for pick in 0..t_shapes(n) {
+        for paint in 0..(1u64 << n) {
+            match try check_rules(t_build(n, pick, paint, keys, 0)) {
+                .Ok(blacks) => { counts[0] += 1; counts[4] += blacks }
+                .Err(.RedRoot) => counts[1] += 1
+                .Err(.RedRed) => counts[2] += 1
+                .Err(.BlackHeight) => counts[3] += 1
+                .Err(.KeyOrder) => assert false
+            }
+        }
+    }
+    counts
+}
+
+test "AC7 every coloured tree of 0 to 6 nodes" {
+    assert t_census(0) == [1, 0, 0, 0, 0]
+    assert t_census(1) == [1, 1, 0, 0, 1]
+    assert t_census(2) == [2, 4, 0, 2, 2]
+    assert t_census(3) == [2, 20, 4, 14, 3]
+    assert t_census(4) == [4, 112, 38, 70, 8]
+    assert t_census(5) == [8, 672, 308, 356, 16]
+    assert t_census(6) == [16, 4224, 2348, 1860, 32]
+}
+
+test "AC7 every coloured tree of 7 nodes" {
+    assert t_census(7) == [33, 27456, 17463, 9960, 67]
+}
+
+test "AC6 only one way to place four keys is legal" {
+    for pick in 0..14u64 {
+        for paint in 0..16u64 {
+            if (try check_rules(t_build(4, pick, paint, [1, 2, 3, 4], 0))).is_err() { continue }
+            // This shape and colouring is legal. Try all 256 ways to fill it with keys 1 to 4.
+            let legal = 0u64
+            for code in 0..256u64 {
+                let keys: Vec<i64> = [((code >> (2 * i)) & 3).to_i64() + 1 for i in 0..4u64]
+                match try check_rules(t_build(4, pick, paint, keys, 0)) {
+                    .Ok(_) => legal += 1
+                    .Err(e) => assert e == .KeyOrder
+                }
+            }
+            assert legal == 1
+        }
+    }
+}
+
+// ---- TreeMap.shape ----
+
+test "AC8 shape shows the real keys and links" {
+    assert t_text(TreeMap.new<i64, i64>().shape()) == "."
+    assert t_text(t_unbalanced([2, 1, 3]).shape()) == "((. 1 .) 2 (. 3 .))"
+    assert t_text(t_unbalanced([1, 2, 3]).shape()) == "(. 1 (. 2 (. 3 .)))"
+    let t = t_unbalanced([50, 30, 40, 70, 20, 60, 35, 80, 65, 45])
+    assert t_text(t.shape())
+        == "(((. 20 .) 30 ((. 35 .) 40 (. 45 .))) 50 ((. 60 (. 65 .)) 70 (. 80 .)))"
+}
+
+test "AC8 height and shape agree on a chain" {
+    let t = t_unbalanced([k for k in 1..=300i64])
+    assert t.shape().height() == 300
+    assert (try check_rules(t.shape())).is_err()
+}

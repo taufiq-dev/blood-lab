@@ -1,0 +1,102 @@
+/// Part D: AC16 to AC18. The command shell, first through the pure `execute`, then end to end
+/// with typed input and captured output. `del` has its own test in remove_tests.blood.
+/// Needs: CommandError, execute, run_shell, and Parts A to C.
+/// Uses no helpers from other files.
+namespace ordmap
+
+/// Runs lines one after another on a new map and joins the answers with " | ".
+fn t_talk(lines: Vec<str>) -> str {
+    let t = TreeMap.new<i64, str>()
+    let out: Vec<str> = []
+    for line in lines {
+        out.push(try { execute(mut t, line)? } catch {
+            CommandError.Unknown => "Unknown"
+            CommandError.WrongWords => "WrongWords"
+            CommandError.BadKey => "BadKey"
+        })
+    }
+    std.text.join(out, " | ")
+}
+
+/// Everything the shell prints for `input`, and how many lines it refused.
+fn t_shell(input: str) -> (str, u64) fails { std.sys.IoError, std.Malformed, std.io.TooLong } {
+    provide { std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.feed_text(input)
+        let refused = run_shell()?
+        (std.sys.Stdio.Capture.stdout_text()?, refused)
+    }
+}
+
+test "D1 set and get" {
+    assert t_talk(["get 5", "set 5 five", "get 5", "set 5 FIVE", "get 5", "get -5"])
+        == "none | added 5 | 5 five | changed 5 | 5 FIVE | none"
+}
+
+test "D1 negative keys are shown as numbers" {
+    assert t_talk(["set -7 low", "set 007 high", "first", "last"])
+        == "added -7 | added 7 | -7 low | 7 high"
+}
+
+test "D1 first, last, floor, ceiling and len" {
+    assert t_talk(["first", "last", "floor 1", "ceiling 1", "len"]) == "none | none | none | none | 0"
+    assert t_talk(["set 10 a", "set 30 c", "set 20 b", "first", "last", "floor 29", "ceiling 11", "floor 9", "ceiling 31", "len"])
+        == "added 10 | added 30 | added 20 | 10 a | 30 c | 20 b | 20 b | none | none | 3"
+}
+
+test "D1 range answers one line for each entry" {
+    assert t_talk(["set 10 a", "set 30 c", "set 20 b", "range 10 30", "range 0 99", "range 30 10", "range 11 20"])
+        == "added 10 | added 30 | added 20 | 10 a\n20 b | 10 a\n20 b\n30 c | none | none"
+}
+
+test "D1 check reports a healthy tree" {
+    assert t_talk(["check", "set 1 a", "set 2 b", "set 3 c", "set 4 d", "check"])
+        == "ok | added 1 | added 2 | added 3 | added 4 | ok"
+}
+
+test "D2 extra spaces and blank lines are harmless" {
+    assert t_talk(["  set   5   five  ", "", "   ", "\tget 5\r"]) == "added 5 |  |  | 5 five"
+}
+
+test "AC17 unknown commands" {
+    assert t_talk(["put 1 a", "SET 1 a", "?", "sets 1 a"]) == "Unknown | Unknown | Unknown | Unknown"
+}
+
+test "AC17 the wrong number of words" {
+    assert t_talk(["set", "set 1", "set 1 a b", "get", "get 1 2", "first 1", "len 0", "floor", "range 1", "range 1 2 3", "check it"])
+        == "WrongWords | WrongWords | WrongWords | WrongWords | WrongWords | WrongWords | WrongWords | WrongWords | WrongWords | WrongWords | WrongWords"
+}
+
+test "AC17 keys that are not i64 numbers" {
+    assert t_talk(["get x", "set 1x a", "floor 1.5", "ceiling -", "range 1 b", "range a 1", "get 9223372036854775808", "get \u{e9}"])
+        == "BadKey | BadKey | BadKey | BadKey | BadKey | BadKey | BadKey | BadKey"
+}
+
+test "D3 the first problem wins: command, then words, then key" {
+    assert t_talk(["put", "put x y z", "get x y", "set x"]) == "Unknown | Unknown | WrongWords | WrongWords"
+}
+
+test "D3 a refused line changes nothing" {
+    assert t_talk(["set 1 a", "set 1", "set x b", "set 1 b c", "get 1", "len"])
+        == "added 1 | WrongWords | BadKey | WrongWords | 1 a | 1"
+}
+
+test "AC16 the session in the brief" {
+    let (out, refused) = t_shell("set 20 twenty\nset 10 ten\nset 30 thirty\nset 20 TWENTY\nget 20\nget 25\nfloor 25\nceiling 25\nrange 10 30\nrange 30 10\nfirst\nlen\ncheck\n")?
+    assert out == "added 20\nadded 10\nadded 30\nchanged 20\n20 TWENTY\nnone\n20 TWENTY\n30 thirty\n10 ten\n20 TWENTY\nnone\n10 ten\n3\nok\n"
+    assert refused == 0
+}
+
+test "AC18 refused lines print an error and the shell goes on" {
+    let (out, refused) = t_shell("jump 5\nset 5\nset five 5\nset 5 five\nget 5\n")?
+    assert out == "error: unknown command\nerror: wrong number of words\nerror: bad key\nadded 5\n5 five\n"
+    assert refused == 3
+}
+
+test "AC18 blank lines print nothing, and the last line needs no newline" {
+    let (out, refused) = t_shell("\n\nset 1 a\r\n   \nget 1")?
+    assert out == "added 1\n1 a\n"
+    assert refused == 0
+    let (nothing, none) = t_shell("")?
+    assert nothing == ""
+    assert none == 0
+}

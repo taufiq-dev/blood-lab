@@ -1,0 +1,161 @@
+/// Functions, all through Parts B and C: AC5, AC6, AC7 and AC12 to AC14.
+/// Needs: all of Parts A, B and C. Uses helpers from expression_tests.blood and calculator_tests.blood.
+namespace tiny
+
+// ---- AC4 and AC5: as text ----
+
+test "AC4 calls bind tighter than every operator" {
+    assert t_tree("-f(1) * g(a + 1, b);") == "((-f(1)) * g((a + 1), b));\n"
+    assert t_tree("f();f(g(1),(2));") == "f();\nf(g(1), 2);\n"
+}
+
+test "AC5 functions and return" {
+    assert t_tree("fn add(a,b){return a+b;}") == "fn add(a, b) {\n    return (a + b);\n}\n"
+    assert t_tree("print f(); fn f() { return; } x;") == "print f();\nfn f() {\n    return nil;\n}\nx;\n"
+}
+
+// ---- AC6: syntax errors ----
+
+test "AC6 function declarations" {
+    assert t_tree("fn (a) { }") == "syntax error at 1:4: expected a name, found '('"
+    assert t_tree("fn f { }") == "syntax error at 1:6: expected '(', found '{'"
+    assert t_tree("fn f(1) { }") == "syntax error at 1:6: expected a name, found '1'"
+    assert t_tree("fn f(a b) { }") == "syntax error at 1:8: expected ',' or ')', found 'b'"
+    assert t_tree("fn f(a,) { }") == "syntax error at 1:8: expected a name, found ')'"
+    assert t_tree("fn f(a) return a;") == "syntax error at 1:9: expected '{', found 'return'"
+}
+
+test "AC6 calls" {
+    assert t_tree("f(1 2);") == "syntax error at 1:5: expected ',' or ')', found '2'"
+    assert t_tree("f(1,);") == "syntax error at 1:5: expected an expression, found ')'"
+    assert t_tree("f(") == "syntax error at 1:3: expected an expression, found end of input"
+    assert t_tree("f(1)(2);") == "syntax error at 1:5: expected ';', found '('"
+    assert t_tree("f(1) = 2;") == "syntax error at 1:6: expected ';', found '='"
+}
+
+test "AC6 names declared twice" {
+    assert t_tree("fn f(a, b, a) { }") == "syntax error at 1:12: parameter 'a' is already declared"
+    assert t_tree("fn f() { }\nfn g() { }\nfn f(a) { }") == "syntax error at 3:4: function 'f' is already declared"
+}
+
+test "AC6 functions only at the top level, return only inside a function" {
+    assert t_tree("{ fn f() { } }") == "syntax error at 1:3: functions can only be declared at the top level"
+    assert t_tree("fn f() {\n  fn g() { }\n}") == "syntax error at 2:3: functions can only be declared at the top level"
+    assert t_tree("return 1;") == "syntax error at 1:1: 'return' outside a function"
+    assert t_tree("fn f() { }\nif true { return; }") == "syntax error at 2:11: 'return' outside a function"
+}
+
+test "AC7 deep calls" {
+    assert t_tree("${t_repeat("f(", 100)}${t_repeat(")", 100)};") == "${t_repeat("f(", 100)}${t_repeat(")", 100)};\n"
+    assert t_tree(t_repeat("f(", 100000)).ends_with(": nested too deeply")
+}
+
+// ---- AC12: running functions ----
+
+test "AC12 parameters, arguments and return" {
+    assert t_run("fn sub(a, b) { return a - b; } print sub(10, 3); print sub(sub(9, 1), sub(4, 2));")? == "7\n6\n"
+}
+
+test "AC12 return stops the function at once, even inside loops" {
+    assert t_run("fn first(n) { let i = 0; while true { { if i * i >= n { return i; } } i = i + 1; } print \"no\"; } print first(50);")? == "8\n"
+    assert t_run("fn f() { print 1; return 2; print 3; } print f(); print 4;")? == "1\n2\n4\n"
+}
+
+test "AC12 a function without a return value gives nil" {
+    assert t_run("fn a() { } fn b() { return; } fn c() { 5; } print a(); print b(); print c() == nil;")? == "nil\nnil\ntrue\n"
+}
+
+test "AC12 a function can be called before its declaration" {
+    assert t_run("print twice(4); fn twice(n) { return n * 2; }")? == "8\n"
+}
+
+test "AC12 recursion" {
+    assert t_run("fn fact(n) { if n <= 1 { return 1; } return n * fact(n - 1); } print fact(20);")? == "2432902008176640000\n"
+    assert t_run("fn fact(n) { if n <= 1 { return 1; } return n * fact(n - 1); } print fact(21);")? == "runtime error at 1:47: integer overflow\n"
+    assert t_run("fn fib(n) { if n < 2 { return n; } return fib(n - 1) + fib(n - 2); } print fib(20);")? == "6765\n"
+}
+
+test "AC12 two functions can call each other" {
+    assert t_run("fn even(n) { if n == 0 { return true; } return odd(n - 1); }\nfn odd(n) { if n == 0 { return false; } return even(n - 1); }\nprint even(100); print even(7);")? == "true\nfalse\n"
+}
+
+test "AC12 each call has its own names" {
+    assert t_run("fn f(n) { let mine = n; if n > 0 { f(n - 1); } print mine; } f(2);")? == "0\n1\n2\n"
+}
+
+test "AC12 a function sees global names, and can change them" {
+    assert t_run("let count = 0; fn tick() { count = count + 1; } tick(); tick(); print count;")? == "2\n"
+    assert t_run("fn show() { print later; } let later = 7; show();")? == "7\n"
+}
+
+test "AC12 a parameter or local name can hide a global one" {
+    assert t_run("let x = 1; fn f(x) { x = x + 1; print x; } f(10); print x;")? == "11\n1\n"
+    assert t_run("let x = 1; fn f() { let x = 5; print x; } f(); print x;")? == "5\n1\n"
+}
+
+test "AC12 a function doesn't see its caller's names" {
+    assert t_run("fn f() { print x; }\nfn g() { let x = 1; f(); }\ng();")? == "runtime error at 1:16: unknown name 'x'\n"
+    assert t_run("fn f() { return x; }\n{ let x = 1; print f(); }")? == "runtime error at 1:17: unknown name 'x'\n"
+    assert t_run("let x = 1; fn f() { print x; } fn g(x) { f(); print x; } { let x = 2; g(3); print x; }")? == "1\n3\n2\n"
+    assert t_run("fn f() { x = 9; }\n{ let x = 1; f(); }")? == "runtime error at 1:10: unknown name 'x'\n"
+}
+
+test "AC12 parameters share the scope of the body" {
+    assert t_run("fn f(a) { let a = 2; } f(1);")? == "runtime error at 1:15: 'a' is already declared in this scope\n"
+    assert t_run("fn f(a) { { let a = 2; print a; } print a; } f(1);")? == "2\n1\n"
+}
+
+test "AC12 functions and variables have separate names" {
+    assert t_run("fn f() { return 1; } let f = 2; print f; print f(); print f + f();")? == "2\n1\n3\n"
+    assert t_run("fn f() { } print f;")? == "runtime error at 1:18: unknown name 'f'\n"
+    assert t_run("let f = 1; f();")? == "runtime error at 1:12: unknown function 'f'\n"
+}
+
+test "AC12 a call checks the name, then the count, then runs the arguments in order" {
+    assert t_run("g(1 / 0);")? == "runtime error at 1:1: unknown function 'g'\n"
+    assert t_run("fn f(a) { }\nf(1 / 0, 2);")? == "runtime error at 2:1: wrong number of arguments for 'f': expected 1, got 2\n"
+    assert t_run("fn f(a) { }\nprint f();")? == "runtime error at 2:7: wrong number of arguments for 'f': expected 1, got 0\n"
+    assert t_run("fn say(n) { print n; return n; } fn f(a, b, c) { print a * 100 + b * 10 + c; } f(say(1), say(2), say(3));")? == "1\n2\n3\n123\n"
+}
+
+test "AC12 short circuits skip calls" {
+    assert t_run("fn yes() { print \"called\"; return true; } print false && yes(); print true || yes(); print true && yes();")? == "false\ntrue\ncalled\ntrue\n"
+}
+
+test "AC12 a condition can be a call" {
+    assert t_run("let i = 0; fn more() { i = i + 1; return i < 4; } while more() { print i; }")? == "1\n2\n3\n"
+}
+
+// ---- AC13: the call limit ----
+
+test "AC13 exactly 200 calls can be active" {
+    let down = "fn down(n) { if n == 0 { return 0; } return 1 + down(n - 1); }\n"
+    assert t_run("$down print down(199);")? == "199\n"
+    assert t_run("$down print down(200);")? == "runtime error at 1:49: too many nested calls\n"
+}
+
+test "AC13 recursion without an end is an error, not a crash" {
+    assert t_run("fn f() { f(); }\nf();")? == "runtime error at 1:10: too many nested calls\n"
+}
+
+test "AC13 calls that have finished don't count" {
+    assert t_run("fn f() { return 1; } let i = 0; let sum = 0; while i < 1000 { sum = sum + f(); i = i + 1; } print sum;")? == "1000\n"
+}
+
+// ---- AC14: a session remembers ----
+
+test "AC14 functions last, and a later source can replace one" {
+    assert t_session(["fn f() { return 1; }", "print f();", "fn f() { return 2; }", "print f();"])? == "1\n2\n"
+}
+
+test "AC14 a function from an earlier source calls the newest version of another" {
+    assert t_session(["fn f() { return g(); } fn g() { return 1; }", "print f();", "fn g() { return 2; }", "print f();"])? == "1\n2\n"
+}
+
+test "AC14 an error deep inside calls leaves the session ready to use" {
+    assert t_session(["let x = 1; fn f(n) { let x = n; if n == 0 { print 1 / 0; } f(n - 1); }", "f(150);", "print x;", "print n;", "f(150);", "let y = 2; { print x + y; }"])? == "runtime error at 1:53: division by zero\n1\nruntime error at 1:7: unknown name 'n'\nruntime error at 1:53: division by zero\n3\n"
+}
+
+test "AC14 functions are declared even when the source then fails" {
+    assert t_session(["print 1 / 0; fn f() { return 3; }", "print f();"])? == "runtime error at 1:9: division by zero\n3\n"
+}

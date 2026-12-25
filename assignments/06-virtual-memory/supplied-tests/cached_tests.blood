@@ -1,0 +1,127 @@
+/// Part E, the TLB inside the machine: AC14 and AC15. The expected counts come from a separate
+/// program written in Python. Needs: Parts A to E. Uses helpers from addr_tests.blood,
+/// policy_tests.blood and machine_tests.blood.
+namespace vmem
+
+fn t_cached(policy: Policy, frames: u32, tlb_slots: u64) -> Machine {
+    Machine.new(Config { frames, tlb_slots, policy }, [])
+}
+
+test "E5 a hit is counted, and a fault is always a miss" {
+    let m = t_cached(.Fifo, 4, 2)
+    let _ = m.read(0x1000)
+    assert t_counts(m) == "1 0 1 0 0"
+    let _ = m.read(0x1004)
+    let _ = m.read(0x1FFF)
+    assert t_counts(m) == "3 2 1 0 0"
+    let _ = m.read(0x2000)
+    let _ = m.read(0x3000)
+    // Page 1 has left the TLB but not memory: a miss without a fault.
+    let _ = m.read(0x1000)
+    assert t_counts(m) == "6 2 3 0 0"
+}
+
+test "AC14 a write that hits a clean entry still marks the page dirty" {
+    let m = t_cached(.Fifo, 1, 4)
+    let _ = m.read(0x1000)
+    assert t_write(mut m, 0x1000, 55) == "ok"
+    assert t_flags(m.entry(1)) == "PWAD"
+    assert t_write(mut m, 0x1001, 56) == "ok"
+    assert t_counts(m) == "3 2 1 0 0"
+    let _ = m.read(0x2000)
+    assert m.read(0x1000) == 55
+    assert m.read(0x1001) == 56
+    assert t_counts(m) == "6 3 3 2 1"
+}
+
+test "AC14 replacing a page removes it from the TLB" {
+    let m = t_cached(.Fifo, 1, 4)
+    assert t_write(mut m, 0x1000, 55) == "ok"
+    assert m.read(0x2000) == 0
+    assert m.read(0x1000) == 55
+    assert m.read(0x2000) == 0
+    assert t_counts(m) == "4 0 4 3 1"
+}
+
+test "AC14 LRU hears about TLB hits too" {
+    let m = t_cached(.Lru, 2, 2)
+    let _ = m.read(0x1000)
+    let _ = m.read(0x2000)
+    let _ = m.read(0x1000)
+    let _ = m.read(0x3000)
+    assert t_flags(m.entry(1)) == "PWA-"
+    assert m.entry(2) == Pte.empty()
+    assert t_counts(m) == "4 1 3 1 0"
+}
+
+test "AC14 protect removes the page from the TLB" {
+    let m = t_cached(.Fifo, 2, 2)
+    assert t_write(mut m, 0x1000, 7) == "ok"
+    m.protect(1)
+    assert t_write(mut m, 0x1000, 8) == "read only 1"
+    assert m.read(0x1000) == 7
+    assert t_flags(m.entry(1)) == "P-AD"
+    // The refused write missed and cached nothing, so the first read missed too.
+    assert t_counts(m) == "3 0 1 0 0"
+    assert m.read(0x1000) == 7
+    assert t_write(mut m, 0x1000, 8) == "read only 1"
+    assert t_counts(m) == "5 2 1 0 0"
+}
+
+test "AC14 the TLB changes nothing but the hits" (seed: u64) {
+    let ops = t_ops(seed + 200, 250, 9)
+    for policy in t_policies() {
+        for frames in [1u32, 3, 6] {
+            let plain = t_run(Config { frames, tlb_slots: 0, policy }, ops)
+            for tlb_slots in [1u64, 2, 4, 16] {
+                let fast = t_run(Config { frames, tlb_slots, policy }, ops)
+                assert Counts { tlb_hits: 0, ..fast.counts() } == plain.counts()
+                assert fast.counts().tlb_hits + fast.counts().faults <= 250
+                for page in 0..9u32 { assert fast.entry(page * 513) == plain.entry(page * 513) }
+            }
+        }
+    }
+}
+
+test "AC14 the hits of two random runs with 1, 2, 3, 4 and 8 slots" {
+    let want = [
+        "33 66 100 124 204", "33 66 101 127 195", "33 66 100 128 189", "33 66 103 136 248",
+        "38 77 111 146 210", "38 74 111 142 200", "38 73 109 140 203", "38 75 111 151 248",
+    ]
+    let i = 0u64
+    for seed in [21u64, 22] {
+        for policy in t_policies() {
+            let hits = [
+                "${t_run(Config { frames: 6, tlb_slots, policy }, t_ops(seed, 300, 9)).counts().tlb_hits}"
+                for tlb_slots in [1u64, 2, 3, 4, 8]
+            ]
+            assert std.text.join(hits, " ") == want[i]
+            i += 1
+        }
+    }
+}
+
+/// Reads one byte in every 64 of an array of 64 rows, each exactly one page long.
+fn t_array(policy: Policy, by_rows: bool) -> str {
+    let future: Vec<u32> = []
+    for a in 0..64u32 { for b in 0..64u32 { future.push(if by_rows { a } else { b }) } }
+    let m = Machine.new(Config { frames: 8, tlb_slots: 4, policy }, move future)
+    for a in 0..64u32 {
+        for b in 0..64u32 {
+            let (row, column) = if by_rows { (a, b) } else { (b, a) }
+            let _ = m.read(row * 4096 + column * 64)
+        }
+    }
+    t_counts(m)
+}
+
+test "AC15 reading an array row by row is kind to memory" {
+    for policy in t_policies() { assert t_array(policy, true) == "4096 4032 64 56 0" }
+}
+
+test "AC15 reading it column by column is not" {
+    assert t_array(.Fifo, false) == "4096 0 4096 4088 0"
+    assert t_array(.Lru, false) == "4096 0 4096 4088 0"
+    assert t_array(.Clock, false) == "4096 0 4096 4088 0"
+    assert t_array(.Opt, false) == "4096 0 3648 3640 0"
+}

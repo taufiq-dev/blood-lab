@@ -1,0 +1,186 @@
+/// Part B without `free`: AC3 to AC5. Needs: BadCapacity, Fit, Block, Heap.new, raw, blocks, map,
+/// alloc, payload, payload_mut. Uses helpers from block_tests.blood.
+namespace heap
+
+/// Allocates each size in turn on a new first-fit heap. Returns the addresses, or a word for each
+/// error, and then the map.
+fn t_fill(capacity: u64, sizes: str) -> str fails { BadCapacity } {
+    let h = Heap.new(capacity, .First)?
+    let out = ""
+    for size in sizes.split(" ") { out.push("${t_alloc(mut h, t_number(size))} ") }
+    out.push(h.map())
+    out
+}
+
+fn t_alloc(mut h: Heap, size: u64) -> str {
+    try { "${h.alloc(size)?}" } catch { e => t_error(e) }
+}
+
+fn t_number(text: str) -> u64 { std.num.parse_u64(text) ?? 0 }
+
+/// The word at each multiple of 8 that holds a header, a footer or a fence, such as "0:1 8:49".
+fn t_tags(h: Heap) -> str {
+    let raw = h.raw()
+    let out = "0:${t_word(raw, 0)}"
+    for b in h.blocks() {
+        let foot = b.at + b.size - 8
+        out.push(" ${b.at}:${t_word(raw, b.at)} $foot:${t_word(raw, foot)}")
+    }
+    out.push(" ${raw.len() - 8}:${t_word(raw, raw.len() - 8)}")
+    out
+}
+
+fn t_word(raw: [u8], at: u64) -> u64 { std.bytes.load_u64_le(raw, at) }
+
+/// Fills a whole payload with one value.
+fn t_stamp(mut h: Heap, addr: u64, value: u8) fails { HeapError } {
+    let p = h.payload_mut(addr)?
+    for i in 0..p.len() { p[i] = value }
+}
+
+/// Whether every byte of a payload still has this value.
+fn t_stamped(h: Heap, addr: u64, value: u8) -> bool fails { HeapError } {
+    let p = h.payload(addr)?
+    for b in p { if b != value { return false } }
+    true
+}
+
+fn t_payload(h: Heap, addr: u64) -> str {
+    try { "${h.payload(addr)?.len()}" } catch { e => t_error(e) }
+}
+
+fn t_capacity(capacity: u64) -> str {
+    try { "${Heap.new(capacity, .First)?.raw().len()}" } catch { BadCapacity { capacity: n } => "bad $n" }
+}
+
+// ---- A new heap ----
+
+test "AC3 a new heap is one free block between two fences" {
+    let h = Heap.new(512, .First)?
+    assert h.raw().len() == 512
+    assert h.blocks().len() == 1
+    assert h.blocks()[0] == Block { at: 8, size: 496, used: false }
+    assert t_tags(h) == "0:1 8:496 496:496 504:1"
+    assert h.map() == "|.............................."
+}
+
+test "AC3 every other byte of a new heap is 0" {
+    let h = Heap.new(256, .First)?
+    let raw = h.raw()
+    let total = 0u64
+    for b in raw { total += b.to_u64() }
+    assert total == 1 + 240 + 240 + 1
+}
+
+test "AC3 the smallest and the largest heap" {
+    let small = Heap.new(48, .First)?
+    assert small.map() == "|."
+    assert small.alloc(16)? == 16
+    assert small.map() == "|#"
+    let large = Heap.new(16777216, .First)?
+    assert large.blocks()[0] == Block { at: 8, size: 16777200, used: false }
+}
+
+test "AC3 other capacities are refused" {
+    for n in [0u64, 1, 16, 32, 47, 49, 56, 100, 16777215, 16777232, 18446744073709551600, 18446744073709551615] {
+        assert t_capacity(n) == "bad $n"
+    }
+    assert t_capacity(64) == "64"
+}
+
+// ---- Placing blocks ----
+
+test "AC4 blocks go at the low end, one after another" {
+    assert t_fill(512, "24 100 40")? == "16 64 192 |##|#######|###|..............."
+}
+
+test "AC4 headers and footers after three allocations" {
+    let h = Heap.new(512, .First)?
+    for n in [24u64, 100, 40] { let _ = h.alloc(n)? }
+    assert t_tags(h) == "0:1 8:49 48:49 56:129 176:129 184:65 240:65 248:256 496:256 504:1"
+}
+
+test "AC4 addresses are multiples of 16" {
+    let h = Heap.new(4096, .First)?
+    for n in 1..=40u64 { assert h.alloc(n)? % 16 == 0 }
+}
+
+test "AC4 a rest of 32 bytes becomes a free block" {
+    assert t_fill(80, "16")? == "16 |#|."
+    assert t_fill(96, "32")? == "16 |##|."
+}
+
+test "AC4 a rest of 16 bytes stays with the block" {
+    let h = Heap.new(80, .First)?
+    assert h.alloc(20)? == 16
+    assert h.map() == "|###"
+    assert h.payload(16)?.len() == 48
+    assert t_tags(h) == "0:1 8:65 64:65 72:1"
+}
+
+test "AC4 a request can take the whole heap" {
+    assert t_fill(512, "480")? == "16 |##############################"
+    assert t_fill(512, "481")? == "full |.............................."
+}
+
+test "AC4 filling the heap to the last byte" {
+    assert t_fill(176, "16 16 16 16 16 1")? == "16 48 80 112 144 full |#|#|#|#|#"
+}
+
+test "AC5 a failed request changes nothing" {
+    let h = Heap.new(256, .First)?
+    let a = h.alloc(100)?
+    t_stamp(mut h, a, 9)?
+    let before = h.raw().to_vec()
+    for n in [0u64, 97, 200, 100000, 16777217, 18446744073709551600, 18446744073709551615] {
+        assert t_alloc(mut h, n) == (if n == 0 { "zero" } else { "full" })
+        assert std.bytes.eq(h.raw(), before)
+    }
+    assert h.alloc(96)? == 144
+}
+
+// ---- Payloads ----
+
+test "AC5 a payload is the block without its two tags" {
+    let h = Heap.new(512, .First)?
+    assert h.payload(h.alloc(1)?)?.len() == 16
+    assert h.payload(h.alloc(17)?)?.len() == 32
+    assert h.payload(h.alloc(100)?)?.len() == 112
+}
+
+test "AC5 full payloads don't touch their neighbours" {
+    let h = Heap.new(512, .First)?
+    let a = h.alloc(24)?
+    let b = h.alloc(100)?
+    let c = h.alloc(40)?
+    t_stamp(mut h, b, 255)?
+    t_stamp(mut h, a, 170)?
+    t_stamp(mut h, c, 85)?
+    assert t_stamped(h, a, 170)?
+    assert t_stamped(h, b, 255)?
+    assert t_stamped(h, c, 85)?
+    assert t_tags(h) == "0:1 8:49 48:49 56:129 176:129 184:65 240:65 248:256 496:256 504:1"
+}
+
+test "AC5 the payload is at its address in the raw bytes" {
+    let h = Heap.new(128, .First)?
+    let a = h.alloc(20)?
+    let b = h.alloc(5)?
+    t_stamp(mut h, b, 3)?
+    let p = h.payload_mut(a)?
+    p[0] = 11
+    p[31] = 22
+    assert t_numbers(h.raw()[16..18]) == "11 0"
+    assert t_numbers(h.raw()[46..48]) == "0 22"
+    assert t_numbers(h.raw()[64..66]) == "3 3"
+}
+
+test "AC5 payload refuses anything but the start of a used block" {
+    let h = Heap.new(256, .First)?
+    let a = h.alloc(40)?
+    assert t_payload(h, a) == "48"
+    for addr in [0u64, 1, 7, 8, 15, 17, 24, 32, 64, 71, 248, 255, 256, 264, 18446744073709551615] {
+        assert t_payload(h, addr) == "bad"
+    }
+    for addr in [72u64, 79, 80, 96, 240, 247] { assert t_payload(h, addr) == "freed" }
+}

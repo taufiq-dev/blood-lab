@@ -1,0 +1,56 @@
+/// Part F inside the test runner: AC18. Needs: run_file.
+/// Uses helpers from trace_tests.blood. The trace is a file in memory and the output is captured.
+namespace heap
+
+/// Runs `text` as a trace file. Returns what was printed, then "! " and the message if it failed.
+fn t_run(text: str, capacity: u64, fit: Fit, map: bool) -> str
+    fails { std.sys.IoError, std.Malformed, BadCapacity }
+{
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        std.sys.write_text("demo.trace", text)?
+        let error = try { run_file("demo.trace", capacity, fit, map)?; "" } catch {
+            TraceError { line, problem } => "! ${TraceError { line, problem }.message()}"
+            _ => ?
+        }
+        "${std.sys.Stdio.Capture.stdout_text()?}$error"
+    }
+}
+
+test "AC18 without a map only the report is printed" {
+    assert t_run(t_demo(), 640, .First, false)? == t_replay(.First, 640, t_demo())?
+    assert t_run("", 4096, .Next, false)? == t_replay(.Next, 4096, "")?
+}
+
+test "AC18 the map follows every step" {
+    assert t_run(t_demo(), 640, .First, true)? == "|#######|..............................  a 0 100 -> 16\n|#######|##|...........................  a 1 24 -> 144\n|#######|##|###|.......................  a 2 40 -> 192\n|#######|##|###|##|....................  a 3 24 -> 256\n|.......|##|###|##|....................  f 0\n|.......|##|...|##|....................  f 2\n|###|...|##|...|##|....................  a 4 40 -> 16\n|###|...|##|...|##|#######|............  a 5 100 -> 304\n|###|...|####|.|##|#######|............  r 1 60 -> 144\n|###|...|####|....|#######|............  f 3\noperations: 10\nmoved: 0\nlive blocks: 3\nrequested bytes: 200\nused bytes: 272\nfree bytes: 352\nfree blocks: 3\nlargest free: 208\npeak requested: 224\nhigh water: 424\nutilisation: 52.8%\ninternal fragmentation: 26.4%\nexternal fragmentation: 40.9%\n"
+    assert t_run(t_demo(), 640, .Best, true)? == "|#######|..............................  a 0 100 -> 16\n|#######|##|...........................  a 1 24 -> 144\n|#######|##|###|.......................  a 2 40 -> 192\n|#######|##|###|##|....................  a 3 24 -> 256\n|.......|##|###|##|....................  f 0\n|.......|##|...|##|....................  f 2\n|.......|##|###|##|....................  a 4 40 -> 192\n|#######|##|###|##|....................  a 5 100 -> 16\n|#######|..|###|##|####|...............  r 1 60 -> 304\n|#######|..|###|..|####|...............  f 3\noperations: 10\nmoved: 1\nlive blocks: 3\nrequested bytes: 200\nused bytes: 272\nfree bytes: 352\nfree blocks: 3\nlargest free: 256\npeak requested: 224\nhigh water: 376\nutilisation: 59.5%\ninternal fragmentation: 26.4%\nexternal fragmentation: 27.2%\n"
+    assert t_run(t_demo(), 640, .Next, true)? == "|#######|..............................  a 0 100 -> 16\n|#######|##|...........................  a 1 24 -> 144\n|#######|##|###|.......................  a 2 40 -> 192\n|#######|##|###|##|....................  a 3 24 -> 256\n|.......|##|###|##|....................  f 0\n|.......|##|...|##|....................  f 2\n|.......|##|...|##|###|................  a 4 40 -> 304\n|.......|##|...|##|###|#######|........  a 5 100 -> 368\n|.......|####|.|##|###|#######|........  r 1 60 -> 144\n|.......|####|....|###|#######|........  f 3\noperations: 10\nmoved: 0\nlive blocks: 3\nrequested bytes: 200\nused bytes: 272\nfree bytes: 352\nfree blocks: 3\nlargest free: 144\npeak requested: 224\nhigh water: 488\nutilisation: 45.9%\ninternal fragmentation: 26.4%\nexternal fragmentation: 59.0%\n"
+}
+
+test "AC18 the map shows blocks that move and lines that are skipped" {
+    assert t_run("\na 9 20\n# here\n\na  8\t20\nr 9 64\nf 8", 256, .First, true)? == "|##|...........  a 9 20 -> 16\n|##|##|........  a 8 20 -> 64\n|..|##|####|...  r 9 64 -> 112\n|.....|####|...  f 8\noperations: 4\nmoved: 1\nlive blocks: 1\nrequested bytes: 64\nused bytes: 80\nfree bytes: 160\nfree blocks: 2\nlargest free: 96\npeak requested: 84\nhigh water: 184\nutilisation: 45.6%\ninternal fragmentation: 20.0%\nexternal fragmentation: 40.0%\n"
+}
+
+test "AC18 the steps before an error are still drawn" {
+    assert t_run("a 0 100\na 1 60\nf 0\na 2 200\nf 1\n", 256, .First, true)? == "|#######|......  a 0 100 -> 16\n|#######|####|.  a 1 60 -> 144\n|.......|####|.  f 0\n! line 4: out of memory"
+    assert t_run("a 0 100\nf 1\n", 256, .First, true)? == "|#######|......  a 0 100 -> 16\n! line 2: block 1 is not live"
+}
+
+test "AC18 a syntax error stops the run before the first step" {
+    assert t_run("a 0 10\nf 0\noops\n", 256, .First, true)? == "! ${t_syntax(3)}"
+}
+
+test "AC18 a missing file is an IoError" {
+    let got = provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        try { run_file("nowhere.trace", 256, .First, false)?; "ran" } catch {
+            std.sys.IoError { .. } => "missing"
+            _ => ?
+        }
+    }
+    assert got == "missing"
+}
+
+test "AC18 a bad capacity is refused" {
+    let got = try { t_run("a 0 10\n", 100, .First, false)? } catch { BadCapacity { capacity } => "bad $capacity", _ => ? }
+    assert got == "bad 100"
+}

@@ -1,0 +1,108 @@
+/// Part C, best fit and next fit: AC11 and AC12. Needs: Fit.Best and Fit.Next in `Heap.alloc`.
+/// Uses helpers from block_tests.blood, alloc_tests.blood, free_tests.blood and check_tests.blood.
+namespace heap
+
+// ---- Best fit ----
+
+test "AC11 best fit takes the smallest free block that is big enough" {
+    assert t_play(.Best, 640, "a100 a24 a40 a24 f0 f2 a40")? == "16 144 192 256 ok ok 192 |.......|##|###|##|...................."
+    assert t_play(.Best, 640, "a100 a24 a40 a24 f0 f2 a41")? == "16 144 192 256 ok ok 192 |.......|##|###|##|...................."
+    assert t_play(.Best, 640, "a100 a24 a40 a24 f0 f2 a113")? == "16 144 192 256 ok ok 304 |.......|##|...|##|########|..........."
+}
+
+test "AC11 best fit takes the lowest of several equal blocks" {
+    assert t_play(.Best, 512, "a40 a16 a40 a16 a40 a16 f4 f2 f0 a40 a40")? == "16 80 112 176 208 272 ok ok ok 16 112 |###|#|###|#|...|#|............"
+}
+
+test "AC11 best fit looks at every free block" {
+    assert t_play(.Best, 640, "a90 a16 a70 a16 a50 a16 a30 a16 f0 f2 f4 f6 a20 a40 a60 a80")? == "16 128 160 256 288 368 400 448 ok ok ok ok 400 288 160 16 |######|#|#####|#|####|#|##|#|........."
+    assert t_play(.Best, 640, "a30 a16 a50 a16 a70 a16 a90 a16 f0 f2 f4 f6 a80 a60 a40 a20")? == "16 64 96 176 208 304 336 448 ok ok ok ok 208 96 336 16 |##|#|####|#|#####|#|###|..|#|........."
+}
+
+test "AC11 best fit fails only when no block is big enough" {
+    assert t_play(.Best, 272, "a48 a48 a48 a48 f0 f2 a64 a48 a48 a1")? == "16 80 144 208 ok ok full 16 144 full |###|###|###|###"
+}
+
+// ---- Next fit ----
+
+test "AC12 next fit goes on after the last allocated block" {
+    assert t_play(.Next, 512, "a24 a24 f0 a24 a24")? == "16 64 ok 112 160 |..|##|##|##|.................."
+}
+
+test "AC12 next fit wraps round when nothing after the cursor is big enough" {
+    assert t_play(.Next, 320, "a50 a50 a50 f0 a16 a40")? == "16 96 176 ok 256 16 |####|####|####|#|."
+}
+
+test "AC12 the cursor goes back to the start after the last block is used" {
+    assert t_play(.Next, 256, "a50 a50 a50 f0 a16 a16")? == "16 96 176 ok 16 48 |#|##|####|####"
+    assert t_play(.Next, 256, "a50 a50 a64 f0 f1 a16 a16")? == "16 96 176 ok ok 16 48 |#|#|.....|####"
+}
+
+test "AC12 next fit searches the blocks before the cursor too" {
+    assert t_play(.Next, 512, "a100 a100 a100 f1 a100 a16 a112")? == "16 144 272 ok 144 400 full |#######|#######|#######|#|...."
+}
+
+test "AC12 the cursor moves past the new block, even when it fills its space exactly" {
+    assert t_play(.Next, 320, "a50 a50 a50 f0 a50 f3 a16")? == "16 96 176 ok 16 ok 256 |....|####|####|#|."
+}
+
+test "AC12 freeing doesn't move the cursor" {
+    assert t_play(.Next, 512, "a16 a32 a48 f0 f1 a16 a16")? == "16 48 96 ok ok 160 192 |....|###|#|#|................."
+}
+
+test "AC12 a merge that swallows the cursor moves it to the merged block" {
+    assert t_play(.Next, 512, "a40 a40 a40 f2 a16")? == "16 80 144 ok 144 |###|###|#|...................."
+    assert t_play(.Next, 512, "a40 a40 a40 f1 f2 a16")? == "16 80 144 ok ok 80 |###|#|........................"
+    assert t_play(.Next, 256, "a50 a50 a64 f0 a16 f1 f3 a16")? == "16 96 176 ok 16 ok ok 16 |#|.......|####"
+}
+
+test "AC12 a failed request leaves the cursor where it was" {
+    assert t_play(.Next, 512, "a40 a40 a40 f0 a500 a0 a16 a16")? == "16 80 144 ok full zero 208 240 |...|###|###|#|#|.............."
+}
+
+// ---- The same requests with each fit ----
+
+test "AC11 AC12 the three fits place the same requests differently" {
+    let script = "a100 a24 a40 a24 a10 f0 f2 a40 a100 f1 a24 f3 a70"
+    assert t_play(.First, 640, script)? == "16 144 192 256 304 ok ok 16 336 ok 80 ok 128 |###|##|#####|....|#|#######|.........."
+    assert t_play(.Best, 640, script)? == "16 144 192 256 304 ok ok 192 16 ok 144 ok 336 |#######|##|###|..|#|#####|............"
+    assert t_play(.Next, 640, script)? == "16 144 192 256 304 ok ok 336 400 ok 528 ok 16 |#####|...........|#|###|#######|##|..."
+}
+
+/// Runs 1000 fixed "random" requests in a heap of 4096 bytes. Returns a checksum of every address
+/// so far after each 200 requests, the number of requests that failed, and the final map.
+fn t_churn(fit: Fit) -> str needs { std.test.Asserts } fails { BadCapacity, HeapError } {
+    let h = Heap.new(4096, fit)?
+    let slots: Vec<u64> = []
+    for _ in 0..40u64 { slots.push(0) }
+    let state = 2024u64
+    let sum = 0u64
+    let failed = 0u64
+    let out = ""
+    for round in 1..=1000u64 {
+        let i = t_next(mut state, slots.len())
+        if slots[i] == 0 {
+            let got = t_alloc(mut h, 1 + t_next(mut state, 220))
+            if got == "full" { failed += 1 } else { slots[i] = t_number(got) }
+            t_mix(mut sum, slots[i])
+        } else {
+            h.free(slots[i])?
+            slots[i] = 0
+        }
+        assert t_check(h) == "sound"
+        if round % 200 == 0 { out.push("$sum ") }
+    }
+    "$out$failed ${h.map()}"
+}
+
+test "AC11 AC12 first fit over 1000 requests" {
+    assert t_churn(.First)? == "7032373273918552240 16684256291398302480 15981182438173748224 2791173148726321456 5084356685831850336 21 |###|######|####|##########|###|...|##|####|........|##########|############|...|##############|##########|#######|...|###########|#######|############|##########|##########|####|#############|.............................................................."
+}
+
+test "AC11 best fit over 1000 requests" {
+    assert t_churn(.Best)? == "1860480299215144544 10638655959953482032 12917285128514872912 8730750634751093488 7678958005198343248 10 |#####|######|.....|#######|#####|..|######|#############|#####|#####|###########|.|#|######|#####|..|##########|#|.|#######|...|####|###########|.|######|#############|############|...........................|#########|................................|##"
+}
+
+test "AC12 next fit over 1000 requests" {
+    assert t_churn(.Next)? == "2232065993255113968 17023652291074862896 11151925883339428368 10277557889587142192 2698509592383536784 22 |..........................|####|####|...........|###|##########|...........|#############|................|###########|######|#####|.....|##########|############|............................|#|######|#########|#########|..|#########|#########|#######|#|."
+}

@@ -1,0 +1,119 @@
+/// Part A: AC1 and AC2. Also holds the small random-number generator that later files use.
+/// Needs: PAGE_SIZE, VirtParts, split, join, page_of, and Pte with its functions.
+namespace vmem
+
+// ---- Helpers. The `t_` and `T` prefixes keep them clear of your own names. ----
+
+/// A small generator, so the random tests use the same numbers as the reference program.
+@derive(Copy)
+struct TRng { x: u64 }
+
+fn t_rng(seed: u64) -> TRng { TRng { x: seed } }
+
+/// A number from 0 to n - 1.
+fn TRng.next(mut r: TRng, n: u64) -> u64 {
+    r.x = (r.x * 1103515245 + 12345) % 2147483648
+    (r.x / 65536) % n
+}
+
+/// "1 3 4": the directory index, table index and offset.
+fn t_parts(va: u32) -> str {
+    let p = split(va)
+    "${p.dir} ${p.table} ${p.offset}"
+}
+
+/// The flags of an entry, such as "PW-D". A dash marks a clear bit.
+fn t_flags(e: Pte) -> str {
+    let out = ""
+    out.push(if e.is_present() { "P" } else { "-" })
+    out.push(if e.is_writable() { "W" } else { "-" })
+    out.push(if e.is_accessed() { "A" } else { "-" })
+    out.push(if e.is_dirty() { "D" } else { "-" })
+    out
+}
+
+// ---- Addresses ----
+
+test "AC1 split takes 10, 10 and 12 bits" {
+    assert PAGE_SIZE == 4096
+    assert t_parts(0x00000000) == "0 0 0"
+    assert t_parts(0x00000FFF) == "0 0 4095"
+    assert t_parts(0x00001000) == "0 1 0"
+    assert t_parts(0x003FFFFF) == "0 1023 4095"
+    assert t_parts(0x00400000) == "1 0 0"
+    assert t_parts(0x00403004) == "1 3 4"
+    assert t_parts(0xDEADBEEF) == "890 731 3823"
+    assert t_parts(0xFFFFFFFF) == "1023 1023 4095"
+}
+
+test "AC1 page_of drops the offset" {
+    assert page_of(0x00000FFF) == 0
+    assert page_of(0x00001000) == 1
+    assert page_of(0x00403004) == 1027
+    assert page_of(0xDEADBEEF) == 0xDEADB
+    assert page_of(0xFFFFFFFF) == 0xFFFFF
+}
+
+test "A2 join builds the address again" {
+    assert join(VirtParts { dir: 1, table: 3, offset: 4 }) == 0x00403004
+    assert join(VirtParts { dir: 1023, table: 1023, offset: 4095 }) == 0xFFFFFFFF
+}
+
+test "AC1 join undoes split for random addresses" (seed: u64) {
+    let r = t_rng(seed)
+    for _ in 0..500u64 {
+        let va = (r.next(65536) * 65536 + r.next(65536)).to_u32()
+        let p = split(va)
+        assert p.dir < 1024
+        assert p.table < 1024
+        assert p.offset < 4096
+        assert join(p) == va
+        assert page_of(va) == p.dir * 1024 + p.table
+    }
+}
+
+// ---- Entries ----
+
+test "AC2 a new entry is present and nothing else but writable" {
+    assert Pte.new(5, true).bits() == 0x5003
+    assert Pte.new(5, false).bits() == 0x5001
+    assert Pte.new(0, true).bits() == 0x3
+    assert Pte.new(0xFFFFF, true).bits() == 0xFFFFF003
+    assert t_flags(Pte.new(5, true)) == "PW--"
+    assert t_flags(Pte.new(5, false)) == "P---"
+}
+
+test "AC2 the empty entry is all zeros" {
+    assert Pte.empty().bits() == 0
+    assert t_flags(Pte.empty()) == "----"
+}
+
+test "AC2 accessed is bit 5 and dirty is bit 6" {
+    let e = Pte.new(0x12345, true)
+    assert e.with_accessed().bits() == 0x12345023
+    assert e.with_dirty().bits() == 0x12345043
+    assert e.with_accessed().with_dirty().bits() == 0x12345063
+    assert t_flags(e.with_accessed()) == "PWA-"
+    assert t_flags(e.with_dirty()) == "PW-D"
+    assert e.bits() == 0x12345003
+}
+
+test "AC2 with_writable changes only the writable bit" {
+    let e = Pte.new(7, true).with_accessed().with_dirty()
+    assert e.with_writable(false).bits() == 0x7061
+    assert e.with_writable(true).bits() == 0x7063
+    assert e.with_writable(false).with_writable(true) == e
+    assert e.with_writable(false) != e
+}
+
+test "AC2 frame ignores the flag bits" {
+    assert Pte.new(0xFFFFF, true).with_accessed().with_dirty().frame() == 0xFFFFF
+    assert Pte.new(0, false).with_dirty().frame() == 0
+}
+
+test "A4 from_bits keeps all 32 bits" {
+    for bits in [0u32, 0x7063, 0xDEADBEEF, 0xFFFFFFFF] { assert Pte.from_bits(bits).bits() == bits }
+    assert Pte.from_bits(0xDEADBEEF).frame() == 0xDEADB
+    assert t_flags(Pte.from_bits(0xDEADBEEF)) == "PWAD"
+    assert t_flags(Pte.from_bits(0xFFFFF000)) == "----"
+}

@@ -1,0 +1,50 @@
+/// Part A text: AC9 and AC10 for `parse_square`, plus `square_name` and `Board.render`.
+/// Uses helpers from rules_tests.blood.
+namespace othello
+
+fn t_parse(text: str) -> str {
+    try { "${parse_square(text)?}" } catch { MoveError.BadSquare => "bad square", MoveError.Illegal => "illegal" }
+}
+
+test "A7 parse_square and square_name agree on all 64 squares" {
+    for sq in 0..64u64 {
+        let name = t_names([sq])
+        assert square_name(sq) == name
+        assert parse_square(name)? == sq
+    }
+}
+
+test "AC9 parse_square ignores case and surrounding spaces" {
+    for text in ["d3", "D3", " d3 ", "  D3", "d3\t", "d3\r"] {
+        assert t_parse(text) == "19"
+    }
+}
+
+test "AC10 parse_square refuses anything else" {
+    for text in ["", " ", "d", "3", "z9", "a0", "a9", "i1", "d33", "dd3", "3d", "d 3", "d-3", "33", "dd", "@1", "`1", "a/", "a:", "\u{e9}", "\u{e9}3", "d\u{e9}", "quit"] {
+        assert t_parse(text) == "bad square"
+    }
+}
+
+test "A6 render shows the opening with Black's hints" {
+    let want = "  a b c d e f g h\n1 . . . . . . . .\n2 . . . . . . . .\n3 . . . * . . . .\n4 . . * O X . . .\n5 . . . X O * . .\n6 . . . . * . . .\n7 . . . . . . . .\n8 . . . . . . . .\n"
+    assert Board.new().render(.Some(.Black)) == want
+}
+
+test "A6 render shows White's hints after d3" {
+    let want = "  a b c d e f g h\n1 . . . . . . . .\n2 . . . . . . . .\n3 . . * X * . . .\n4 . . . X X . . .\n5 . . * X O . . .\n6 . . . . . . . .\n7 . . . . . . . .\n8 . . . . . . . .\n"
+    let (b, _, _) = t_replay("d3")
+    assert b.render(.Some(.White)) == want
+}
+
+test "A6 render without hints has no stars" {
+    let want = "  a b c d e f g h\n1 . . . . . . . .\n2 . . . . . . . .\n3 . . . . . . . .\n4 . . . O X . . .\n5 . . . X O . . .\n6 . . . . . . . .\n7 . . . . . . . .\n8 . . . . . . . .\n"
+    assert Board.new().render(.None) == want
+}
+
+test "A6 render keeps rows and columns the right way round" {
+    let b = t_board("X......O\n........\n........\n........\n........\n........\n........\n.X.....O")
+    let out = b.render(.None)
+    assert out.contains("1 X . . . . . . O\n")
+    assert out.contains("8 . X . . . . . O\n")
+}

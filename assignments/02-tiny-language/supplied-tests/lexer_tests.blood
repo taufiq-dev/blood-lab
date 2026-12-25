@@ -1,0 +1,118 @@
+/// Part A: AC1 to AC3.
+/// Needs: SyntaxError and tokens_text.
+namespace tiny
+
+// ---- Helper. The `t_` prefix keeps it clear of your own names. ----
+
+/// What `tokens_text` returns, or the error as one line.
+fn t_tokens(source: str) -> str {
+    try { tokens_text(source)? } catch {
+        SyntaxError { line, column, message } => "syntax error at $line:$column: $message"
+    }
+}
+
+// ---- AC1: the tokens ----
+
+test "AC1 a let statement" {
+    assert t_tokens("let x = 42;") == "1:1 let\n1:5 name x\n1:7 =\n1:9 number 42\n1:11 ;\n1:12 end\n"
+}
+
+test "AC1 every keyword" {
+    assert t_tokens("let if else while fn return print true false nil") == "1:1 let\n1:5 if\n1:8 else\n1:13 while\n1:19 fn\n1:22 return\n1:29 print\n1:35 true\n1:40 false\n1:46 nil\n1:49 end\n"
+}
+
+test "AC1 every symbol" {
+    assert t_tokens("( ) { } , ; = + - * / % !") == "1:1 (\n1:3 )\n1:5 {\n1:7 }\n1:9 ,\n1:11 ;\n1:13 =\n1:15 +\n1:17 -\n1:19 *\n1:21 /\n1:23 %\n1:25 !\n1:26 end\n"
+    assert t_tokens("== != < <= > >= && ||") == "1:1 ==\n1:4 !=\n1:7 <\n1:9 <=\n1:12 >\n1:14 >=\n1:17 &&\n1:20 ||\n1:22 end\n"
+}
+
+test "AC1 the longest symbol wins, with no spaces needed" {
+    assert t_tokens("a<=b") == "1:1 name a\n1:2 <=\n1:4 name b\n1:5 end\n"
+    assert t_tokens("===") == "1:1 ==\n1:3 =\n1:4 end\n"
+    assert t_tokens("!==") == "1:1 !=\n1:3 =\n1:4 end\n"
+    assert t_tokens("!!=") == "1:1 !\n1:2 !=\n1:4 end\n"
+    assert t_tokens("<==>") == "1:1 <=\n1:3 =\n1:4 >\n1:5 end\n"
+}
+
+test "AC1 a name can contain a keyword, digits and underscores" {
+    assert t_tokens("letter _if x1_y Let") == "1:1 name letter\n1:8 name _if\n1:12 name x1_y\n1:17 name Let\n1:20 end\n"
+}
+
+test "AC1 digits then letters are two tokens" {
+    assert t_tokens("12ab") == "1:1 number 12\n1:3 name ab\n1:5 end\n"
+}
+
+test "AC1 numbers print their value" {
+    assert t_tokens("0 007 9223372036854775807") == "1:1 number 0\n1:3 number 7\n1:7 number 9223372036854775807\n1:26 end\n"
+}
+
+test "AC1 strings print with their escapes" {
+    assert t_tokens(r#""" "a b" "x\ny" "\t\"\\""#) == "1:1 string \"\"\n1:4 string \"a b\"\n1:10 string \"x\\ny\"\n1:17 string \"\\t\\\"\\\\\"\n1:25 end\n"
+}
+
+test "AC1 keywords and comments inside a string stay text" {
+    assert t_tokens(r#""let // x""#) == "1:1 string \"let // x\"\n1:11 end\n"
+}
+
+// ---- AC2: blanks, comments and positions ----
+
+test "AC2 an empty source is only an end" {
+    assert t_tokens("") == "1:1 end\n"
+    assert t_tokens("  \n\t ") == "2:3 end\n"
+}
+
+test "AC2 lines and columns count from 1" {
+    assert t_tokens("a\n  b\n\nc") == "1:1 name a\n2:3 name b\n4:1 name c\n4:2 end\n"
+}
+
+test "AC2 a comment runs to the end of its line" {
+    assert t_tokens("a // b ; \"\nc//\n//") == "1:1 name a\n2:1 name c\n3:3 end\n"
+    assert t_tokens("8 / 2 / 1") == "1:1 number 8\n1:3 /\n1:5 number 2\n1:7 /\n1:9 number 1\n1:10 end\n"
+}
+
+test "AC2 a tab is one column and Windows line endings are blanks" {
+    assert t_tokens("\ta\tb") == "1:2 name a\n1:4 name b\n1:5 end\n"
+    assert t_tokens("a;\r\nb;\r\n") == "1:1 name a\n1:2 ;\n2:1 name b\n2:2 ;\n3:1 end\n"
+}
+
+test "AC2 a column counts characters, not bytes" {
+    assert t_tokens("\"h\u{e9}llo\" x") == "1:1 string \"h\u{e9}llo\"\n1:9 name x\n1:10 end\n"
+    assert t_tokens("\"\u{1f600}\"; // \u{e9}\u{e9}\ny") == "1:1 string \"\u{1f600}\"\n1:4 ;\n2:1 name y\n2:2 end\n"
+}
+
+// ---- AC3: errors ----
+
+test "AC3 an unexpected character" {
+    assert t_tokens("let @") == "syntax error at 1:5: unexpected character '@'"
+    assert t_tokens("a\n  #") == "syntax error at 2:3: unexpected character '#'"
+    assert t_tokens("a & b") == "syntax error at 1:3: unexpected character '&'"
+    assert t_tokens("a | b") == "syntax error at 1:3: unexpected character '|'"
+    assert t_tokens("&&&") == "syntax error at 1:3: unexpected character '&'"
+}
+
+test "AC3 an unexpected character outside ASCII is shown whole" {
+    assert t_tokens("x \u{e9}") == "syntax error at 1:3: unexpected character '\u{e9}'"
+    assert t_tokens("\u{1f600}") == "syntax error at 1:1: unexpected character '\u{1f600}'"
+}
+
+test "AC3 a string without a closing quote" {
+    assert t_tokens(r#"x "abc"#) == "syntax error at 1:3: unterminated string"
+    assert t_tokens("\"abc\n\"") == "syntax error at 1:1: unterminated string"
+    assert t_tokens(r#""abc\"#) == "syntax error at 1:1: unterminated string"
+    assert t_tokens(r#""abc\""#) == "syntax error at 1:1: unterminated string"
+    assert t_tokens("\"") == "syntax error at 1:1: unterminated string"
+}
+
+test "AC3 an unknown escape" {
+    assert t_tokens(r#""ab\qcd""#) == "syntax error at 1:4: unknown escape '\\q'"
+    assert t_tokens(r#""\N"#) == "syntax error at 1:2: unknown escape '\\N'"
+}
+
+test "AC3 a number above the largest 64-bit integer" {
+    assert t_tokens("9223372036854775808") == "syntax error at 1:1: number is too large"
+    assert t_tokens("1 99999999999999999999999999") == "syntax error at 1:3: number is too large"
+}
+
+test "AC3 the first error in the source is the one reported" {
+    assert t_tokens("a @ \"x") == "syntax error at 1:3: unexpected character '@'"
+}

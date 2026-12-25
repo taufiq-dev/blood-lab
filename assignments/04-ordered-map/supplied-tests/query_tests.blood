@@ -1,0 +1,107 @@
+/// Part C: AC12 to AC15. Ordered queries on a balanced tree.
+/// Needs: TreeMap.first, last, floor, ceiling, range.
+/// Uses helpers from traversal_tests.blood, rules_tests.blood and insert_tests.blood.
+namespace ordmap
+
+/// The key of an entry, or -1 for none. The tests here use no negative keys.
+fn t_key(entry: Option<(i64, i64)>) -> i64 {
+    match entry { .Some(e) => e.0, .None => -1 }
+}
+
+test "C1 every query on an empty map finds nothing" {
+    let t = TreeMap.new<i64, i64>()
+    assert t.first().is_none()
+    assert t.last().is_none()
+    assert t.floor(0).is_none()
+    assert t.ceiling(0).is_none()
+    assert t.range(-100, 100).is_empty()
+}
+
+test "AC13 first, last, floor and ceiling of 10, 20, 30, 40, 50" {
+    let t = t_balanced([30, 10, 50, 20, 40])
+    assert t.first() == .Some((10, 100))
+    assert t.last() == .Some((50, 500))
+    assert t.floor(25) == .Some((20, 200))
+    assert t.ceiling(25) == .Some((30, 300))
+    let ask: Vec<i64> = [5, 10, 15, 25, 50, 55]
+    assert [t_key(t.floor(k)) for k in ask] == [-1, 10, 10, 20, 50, 50]
+    assert [t_key(t.ceiling(k)) for k in ask] == [10, 10, 20, 30, 50, -1]
+}
+
+test "AC14 range takes the low end and leaves out the high end" {
+    let t = t_balanced([30, 10, 50, 20, 40])
+    assert t.range(10, 30) == [(10, 100), (20, 200)]
+    assert t.range(11, 30) == [(20, 200)]
+    assert t.range(10, 31) == [(10, 100), (20, 200), (30, 300)]
+    assert t.range(0, 100) == [(10, 100), (20, 200), (30, 300), (40, 400), (50, 500)]
+    assert t.range(41, 49).is_empty()
+    assert t.range(51, 99).is_empty()
+}
+
+test "AC14 an empty or backwards range is empty" {
+    let t = t_balanced([30, 10, 50, 20, 40])
+    assert t.range(30, 30).is_empty()
+    assert t.range(40, 20).is_empty()
+    assert t.range(100, 0).is_empty()
+}
+
+test "AC15 queries match a slow model for every bound" (seed: u64) {
+    let state = seed + 500
+    let t = TreeMap.new<i64, i64>()
+    let m = TModel { items: [] }
+    for i in 0..25i64 {
+        let key = t_next(mut state) % 40
+        let _ = t.insert(key, i)
+        let _ = m.insert(key, i)
+    }
+    let all = m.keys()
+    assert t_key(t.first()) == all[0]
+    assert t_key(t.last()) == all[all.len() - 1]
+    for lo in 0..41i64 {
+        let floor = -1i64
+        let ceiling = -1i64
+        for k in all {
+            if k <= lo { floor = k }
+            if k >= lo && ceiling == -1 { ceiling = k }
+        }
+        assert t_key(t.floor(lo)) == floor
+        assert t_key(t.ceiling(lo)) == ceiling
+        for hi in 0..41i64 {
+            let want: Vec<(i64, i64)> = [(e.0, e.1) for e in m.items if lo <= e.0 && e.0 < hi]
+            assert t.range(lo, hi) == want
+        }
+    }
+}
+
+test "C2 queries work for text keys" {
+    let t = TreeMap.new<str, u64>()
+    let at = 0u64
+    for w in ["plum", "apple", "cherry", "banana", "apricot"] {
+        let _ = t.insert(w.clone(), at)
+        at += 1
+    }
+    assert t.first() == .Some(("apple", 1))
+    assert t.last() == .Some(("plum", 0))
+    assert t.floor("b") == .Some(("apricot", 4))
+    assert t.ceiling("b") == .Some(("banana", 3))
+    assert t.range("a", "b") == [("apple", 1), ("apricot", 4)]
+}
+
+/// The trap `step_budget_exceeded` here means that a query visits far too many nodes.
+@budget(max_steps: 20000000)
+fn t_cheap_queries(t: TreeMap<i64, i64>) -> u64 {
+    let found = 0u64
+    for i in 0..200i64 {
+        let key = i * 601 + 1
+        if t.first().is_some() { found += 1 }
+        if t.last().is_some() { found += 1 }
+        if t.floor(key).is_some() { found += 1 }
+        if t.ceiling(key).is_some() { found += 1 }
+        found += t.range(key, key + 20).len()
+    }
+    found
+}
+
+test "AC12 queries on a map of 65,536 keys stay cheap" {
+    assert t_cheap_queries(t_large()) == 2800
+}

@@ -1,0 +1,141 @@
+/// Part B: AC11, AC12 and AC13. Uses helpers from rules_tests.blood.
+namespace othello
+
+/// "f4 3": the chosen move and its score, or "none".
+fn t_best(b: Board, who: Disc, depth: u64) -> str {
+    match best_move(b, who, depth) {
+        .Some(sq) => "${t_names([sq])} ${alpha_beta(b, who, depth)}"
+        .None => "none"
+    }
+}
+
+fn t_self_play(depth: u64) -> (u64, u64) needs { std.test.Asserts } {
+    let b = Board.new()
+    let who = Disc.Black
+    let passes = 0u64
+    while passes < 2 {
+        match best_move(b, who, depth) {
+            .Some(sq) => {
+                let flipped = b.play(sq, who) ?? 0
+                assert flipped > 0
+                passes = 0
+            }
+            .None => passes += 1
+        }
+        who = who.other()
+    }
+    (b.count(.Black), b.count(.White))
+}
+
+// ---- evaluate ----
+
+test "B1 evaluate is own discs minus the opponent's" {
+    let (b, _, _) = t_replay("d3")
+    assert evaluate(Board.new(), .Black) == 0
+    assert evaluate(b, .Black) == 3
+    assert evaluate(b, .White) == -3
+}
+
+// ---- minimax ----
+
+test "B2 minimax scores the opening" {
+    let want: Vec<i64> = [0, 3, 0, 3, -2, 3]
+    for d in 0..6u64 { assert minimax(Board.new(), .Black, d) == want[d] }
+}
+
+test "B3 a pass uses one turn of depth" {
+    let (b, _, _) = t_replay("c4 c3 e6 b4 a4 a5 c2 a3")
+    let black: Vec<i64> = [4, 4, -3, 0, -5]
+    let white: Vec<i64> = [-4, 3, 0, 5, -2]
+    for d in 0..5u64 {
+        assert minimax(b, .Black, d) == black[d]
+        assert minimax(b, .White, d) == white[d]
+    }
+}
+
+test "B2 a finished game scores the same at every depth" {
+    let (b, _, _) = t_replay("d3 c3 f5 f4 f3 d2 d1 e3 b3")
+    for d in 0..5u64 {
+        assert minimax(b, .Black, d) == 13
+        assert minimax(b, .White, d) == -13
+        assert alpha_beta(b, .White, d) == -13
+    }
+}
+
+// ---- alpha_beta ----
+
+test "AC12 alpha_beta equals minimax on fixed positions" {
+    for moves in ["d3", "d3 c3", "c4 c3 e6 b4 a4 a5 c2 a3", "d3 c3 f5 f4 f3 d2 d1 e3", "f5 f4 d3 f6 g6 c3 e6 g7 f3 c5"] {
+        let (b, who, _) = t_replay(moves)
+        for d in 0..5u64 { assert alpha_beta(b, who, d) == minimax(b, who, d) }
+    }
+}
+
+test "AC12 alpha_beta equals minimax on 120 random positions" {
+    let t = std.tape.fresh(2026)
+    let checked = 0u64
+    while checked < 120 {
+        let b = Board.new()
+        let who = Disc.Black
+        let steps = 1 + t.pick(55)
+        for _ in 0..steps {
+            let moves = b.legal_moves(who)
+            if !moves.is_empty() { let _ = b.play(moves[t.pick(moves.len())], who)? }
+            who = who.other()
+        }
+        for d in 1..=4u64 { assert alpha_beta(b, who, d) == minimax(b, who, d) }
+        checked += 1
+    }
+}
+
+test "AC12 alpha_beta equals minimax in late games, where passes are common" {
+    let t = std.tape.fresh(64)
+    for _ in 0..200u64 {
+        let b = Board.new()
+        let who = Disc.Black
+        let steps = 48 + t.pick(12)
+        for _ in 0..steps {
+            let moves = b.legal_moves(who)
+            if !moves.is_empty() { let _ = b.play(moves[t.pick(moves.len())], who)? }
+            who = who.other()
+        }
+        for d in 3..=5u64 { assert alpha_beta(b, who, d) == minimax(b, who, d) }
+    }
+}
+
+// ---- best_move ----
+
+test "B5 equal scores pick the lowest square" {
+    for d in 1..=5u64 { assert best_move(Board.new(), .Black, d) == .Some(t_sq("d3")) }
+}
+
+test "AC11 White's best move after Black passes" {
+    let (b, _, _) = t_replay("c4 c3 e6 b4 a4 a5 c2 a3")
+    assert t_best(b, .White, 1) == "f4 3"
+    assert t_best(b, .White, 2) == "f4 0"
+    assert t_best(b, .White, 3) == "f4 5"
+    assert t_best(b, .White, 4) == "d2 -2"
+}
+
+test "best_move changes its mind as it looks further ahead" {
+    let b = t_board("........\n.X.OX...\n..XO...O\n..OOXXXX\nXXXOXOX.\n...O.O.O\n.....O..\n.....O..")
+    assert t_best(b, .Black, 1) == "c2 5"
+    assert t_best(b, .Black, 2) == "e1 -2"
+    assert t_best(b, .Black, 3) == "c7 7"
+    assert t_best(b, .Black, 4) == "e1 -2"
+}
+
+test "best_move takes the move that wipes out the opponent" {
+    let (b, _, _) = t_replay("d3 c3 f5 f4 f3 d2 d1 e3")
+    for d in 1..=4u64 { assert t_best(b, .Black, d) == "b3 13" }
+}
+
+test "B5 no legal move gives None" {
+    let (b, _, _) = t_replay("c4 c3 e6 b4 a4 a5 c2 a3")
+    assert best_move(b, .Black, 1).is_none()
+    assert best_move(b, .Black, 3).is_none()
+}
+
+test "AC13 computer against computer at depth 1 ends 19-45" { assert t_self_play(1) == (19u64, 45u64) }
+test "AC13 computer against computer at depth 2 ends 4-60" { assert t_self_play(2) == (4u64, 60u64) }
+test "AC13 computer against computer at depth 3 ends 46-18" { assert t_self_play(3) == (46u64, 18u64) }

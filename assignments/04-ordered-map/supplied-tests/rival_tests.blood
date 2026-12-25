@@ -1,0 +1,54 @@
+/// Part E: AC19. The sorted `Vec` must work before a benchmark against it means anything.
+/// Needs: SortedVec.new, insert, get, entries.
+/// Uses helpers from traversal_tests.blood and insert_tests.blood.
+namespace ordmap
+
+test "E1 a sorted Vec replaces repeated keys" {
+    let s = SortedVec.new<i64, str>()
+    assert (s.get(1) ?? "missing") == "missing"
+    assert s.insert(2, "two").is_none()
+    assert s.insert(1, "one").is_none()
+    assert s.insert(2, "TWO") == .Some("two")
+    assert s.get(1)? == "one"
+    assert s.get(2)? == "TWO"
+    assert (s.get(3) ?? "missing") == "missing"
+    assert (s.get(0) ?? "missing") == "missing"
+    assert s.entries() == [(1, "one"), (2, "TWO")]
+}
+
+test "AC19 the sorted Vec and the tree always agree" (seed: u64) {
+    let state = seed + 900
+    let t = TreeMap.new<i64, i64>()
+    let s = SortedVec.new<i64, i64>()
+    let m = TModel { items: [] }
+    for i in 0..300i64 {
+        let key = t_next(mut state) % 120
+        let old = m.insert(key, i)
+        assert s.insert(key, i) == old
+        assert t.insert(key, i) == old
+        let ask = t_next(mut state) % 120
+        assert (s.get(ask) ?? -1) == (t.get(ask) ?? -1)
+    }
+    assert s.entries() == t.range(0, 120)
+    assert [e.0 for e in s.entries()] == m.keys()
+}
+
+/// The trap `step_budget_exceeded` here means that insertion is not a binary search.
+@budget(max_steps: 1310720000)
+fn t_large_vec() -> SortedVec<i64, i64> {
+    let s = SortedVec.new<i64, i64>()
+    for k in 0..65536i64 { let _ = s.insert(k * 2, k) }
+    s
+}
+
+/// The trap `step_budget_exceeded` here means that lookup is not a binary search.
+@budget(max_steps: 20000000)
+fn t_cheap_vec_gets(s: SortedVec<i64, i64>) -> u64 {
+    let found = 0u64
+    for i in 0..1000i64 { if (s.get(i * 61) ?? -1) >= 0 { found += 1 } }
+    found
+}
+
+test "E1 insertion and lookup in 65,536 entries use a binary search" {
+    assert t_cheap_vec_gets(t_large_vec()) == 500
+}

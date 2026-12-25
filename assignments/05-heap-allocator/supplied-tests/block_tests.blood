@@ -1,0 +1,98 @@
+/// Part A: AC1 and AC2. Needs: HeapError, Tag, Tag.to_word, Tag.from_word, load_tag, store_tag,
+/// block_size.
+namespace heap
+
+// ---- Helpers. The `t_` prefix keeps them clear of your own names. ----
+
+/// One word for each error, used by every test file.
+fn t_error(e: HeapError) -> str {
+    match e {
+        .ZeroSize => "zero"
+        .OutOfMemory => "full"
+        .BadAddress => "bad"
+        .Freed => "freed"
+    }
+}
+
+/// Bytes as numbers, such as "49 0 0".
+fn t_numbers(bytes: [u8]) -> str {
+    let out = ""
+    for b in bytes {
+        if !out.is_empty() { out.push(" ") }
+        out.push("$b")
+    }
+    out
+}
+
+fn t_block_size(request: u64) -> str {
+    try { "${block_size(request)?}" } catch { e => t_error(e) }
+}
+
+// ---- Tags ----
+
+test "AC1 a tag packs into one word" {
+    assert Tag { size: 48, used: true }.to_word() == 49
+    assert Tag { size: 48, used: false }.to_word() == 48
+    assert Tag { size: 16777200, used: true }.to_word() == 16777201
+    assert Tag { size: 0, used: true }.to_word() == 1
+}
+
+test "AC1 a word unpacks into a tag" {
+    assert Tag.from_word(49) == Tag { size: 48, used: true }
+    assert Tag.from_word(48) == Tag { size: 48, used: false }
+    assert Tag.from_word(1) == Tag { size: 0, used: true }
+}
+
+test "A2 only bit 0 is taken out of the size" {
+    assert Tag.from_word(54) == Tag { size: 54, used: false }
+    assert Tag.from_word(63) == Tag { size: 62, used: true }
+    assert Tag.from_word(18446744073709551615) == Tag { size: 18446744073709551614, used: true }
+}
+
+test "AC1 packing and unpacking undo each other" {
+    for units in 0..2000u64 {
+        for used in [true, false] {
+            let tag = Tag { size: units * 16, used }
+            assert Tag.from_word(tag.to_word()) == tag
+        }
+    }
+}
+
+test "AC1 a stored tag is eight bytes, lowest byte first" {
+    let bytes: Vec<u8> = []
+    for _ in 0..24u64 { bytes.push(7) }
+    store_tag(mut bytes, 8, Tag { size: 66048, used: true })
+    assert t_numbers(bytes) == "7 7 7 7 7 7 7 7 1 2 1 0 0 0 0 0 7 7 7 7 7 7 7 7"
+    assert load_tag(bytes, 8) == Tag { size: 66048, used: true }
+}
+
+test "A3 a tag can use all eight bytes" {
+    let bytes: Vec<u8> = [1, 2, 3, 4, 5, 6, 7, 8, 9]
+    assert load_tag(bytes, 0) == Tag { size: 578437695752307200, used: true }
+    assert load_tag(bytes, 1) == Tag { size: 650777868590383874, used: false }
+    store_tag(mut bytes, 1, Tag { size: 650777868590383874, used: true })
+    assert t_numbers(bytes) == "1 3 3 4 5 6 7 8 9"
+}
+
+// ---- Sizes ----
+
+test "AC2 block_size rounds up to 16 and adds the two tags" {
+    let requests: Vec<u64> = [1, 15, 16, 17, 24, 32, 33, 100, 1000, 4096]
+    let want: Vec<u64> = [32, 32, 32, 48, 48, 48, 64, 128, 1024, 4112]
+    for i in 0..requests.len() { assert block_size(requests[i])? == want[i] }
+}
+
+test "AC2 every block size is the smallest that fits" {
+    for n in 1..=600u64 {
+        let size = block_size(n)?
+        assert size % 16 == 0
+        assert size >= n + 16
+        assert size < n + 32
+    }
+}
+
+test "AC2 block_size refuses 0 and sizes no heap can hold" {
+    assert t_block_size(0) == "zero"
+    assert t_block_size(18446744073709551615) == "full"
+    assert t_block_size(18446744073709551600) == "full"
+}

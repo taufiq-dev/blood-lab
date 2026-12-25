@@ -1,0 +1,137 @@
+/// Part C with leaf splits: AC10. Trees here have at most two levels, so inner nodes never split.
+/// Uses helpers from leaf_tests.blood. Needs nothing beyond what that file needs.
+namespace pagedb
+
+/// The orders in which tests insert the keys 1 to n. `.Scatter` jumps about, for n below 10007.
+@derive(Copy)
+enum t_Order { Up, Down, Scatter, EvensThenOdds }
+
+/// The `i`-th key of `n`, counting from 1.
+fn t_Order.key(o: t_Order, i: u64, n: u64) -> u64 {
+    match o {
+        .Up => i
+        .Down => n + 1 - i
+        .Scatter => i * 7919 % 10007
+        .EvensThenOdds => if i <= n / 2 { 2 * i } else { 2 * (i - n / 2) - 1 }
+    }
+}
+
+/// Inserts `n` keys, each with the value "v" and its key.
+fn t_fill(mut db: Db, order: t_Order, n: u64) needs { std.sys.Fs } fails { DbError, std.sys.IoError } {
+    for i in 1..=n {
+        let key = order.key(i, n)
+        let _ = db.put(key, "v$key")?
+    }
+}
+
+/// Builds a tree, checks every key and the full scan, and returns "keys height pages".
+fn t_build(limits: Limits, frames: u64, order: t_Order, n: u64) -> str
+    needs { std.test.Asserts }
+    fails { DbError, std.sys.IoError }
+{
+    provide { std.sys.MemFs } {
+        let db = Db.create("a.pdb", limits, frames)?
+        defer db.abandon()
+        t_fill(mut db, order, n)?
+        let keys = [order.key(i, n) for i in 1..=n]
+        for key in keys { assert db.get(key)? == .Some("v$key") }
+        assert db.get(0)? == .None
+        assert db.get(20000)? == .None
+        keys.sort()
+        let all = db.scan(0, u64.MAX)?
+        assert all.len() == n
+        for i in 0..n {
+            assert all[i].key == keys[i]
+            assert all[i].value == "v${keys[i]}"
+        }
+        let s = db.shape()?
+        "${s.keys} ${s.height} ${s.pages}"
+    }
+}
+
+test "AC10 the first split makes a new root" {
+    let limits = Limits { leaf_max: 4, inner_max: 252 }
+    assert t_build(limits, 8, .Up, 4)? == "4 1 2"
+    assert t_build(limits, 8, .Up, 5)? == "5 2 4"
+    assert t_build(limits, 8, .Down, 5)? == "5 2 4"
+    assert t_build(limits, 8, .Scatter, 5)? == "5 2 4"
+    assert t_build(limits, 8, .EvensThenOdds, 5)? == "5 2 4"
+}
+
+test "AC10 the old page keeps the larger half" {
+    let limits = Limits { leaf_max: 4, inner_max: 252 }
+    let want: Vec<str> = ["6 2 4", "7 2 4", "8 2 5", "9 2 5", "10 2 5", "11 2 6"]
+    for i in 0..6u64 { assert t_build(limits, 8, .Up, i + 6)? == want[i] }
+}
+
+test "AC10 100 keys, leaves of 4" {
+    let limits = Limits { leaf_max: 4, inner_max: 252 }
+    assert t_build(limits, 8, .Up, 100)? == "100 2 35"
+    assert t_build(limits, 8, .Down, 100)? == "100 2 51"
+    assert t_build(limits, 8, .Scatter, 100)? == "100 2 36"
+    assert t_build(limits, 8, .EvensThenOdds, 100)? == "100 2 35"
+}
+
+test "AC10 100 keys, leaves of 2 and 5" {
+    assert t_build(Limits { leaf_max: 2, inner_max: 252 }, 8, .Up, 100)? == "100 2 52"
+    assert t_build(Limits { leaf_max: 2, inner_max: 252 }, 8, .Down, 100)? == "100 2 101"
+    assert t_build(Limits { leaf_max: 2, inner_max: 252 }, 8, .Scatter, 100)? == "100 2 78"
+    assert t_build(Limits { leaf_max: 5, inner_max: 252 }, 8, .Up, 100)? == "100 2 35"
+    assert t_build(Limits { leaf_max: 5, inner_max: 252 }, 8, .Scatter, 100)? == "100 2 28"
+}
+
+test "AC10 5000 keys with the default limits" {
+    assert t_build(Limits {}, 8, .Up, 5000)? == "5000 2 158"
+    assert t_build(Limits {}, 8, .Down, 5000)? == "5000 2 158"
+    assert t_build(Limits {}, 8, .Scatter, 5000)? == "5000 2 130"
+}
+
+test "AC10 replacing values never splits a leaf" {
+    provide { std.sys.MemFs } {
+        let db = Db.create("a.pdb", Limits { leaf_max: 4, inner_max: 252 }, 8)?
+        defer db.abandon()
+        t_fill(mut db, .Up, 40)?
+        let before = db.shape()?
+        for key in 1..=40u64 { assert !db.put(key, "new$key")? }
+        assert db.shape()? == before
+        for key in 1..=40u64 { assert db.get(key)? == .Some("new$key") }
+    }
+}
+
+test "AC10 scans across leaves" {
+    provide { std.sys.MemFs } {
+        let db = Db.create("a.pdb", Limits { leaf_max: 3, inner_max: 252 }, 8)?
+        defer db.abandon()
+        for i in 1..=60u64 { let _ = db.put(i * 10, "v")? }
+        for first in [0u64, 5, 10, 11, 299, 300, 301, 600, 601] {
+            for last in [0u64, 9, 10, 300, 305, 599, 600, 700, u64.MAX] {
+                let want = 0u64
+                for i in 1..=60u64 { if i * 10 >= first && i * 10 <= last { want += 1 } }
+                let got = db.scan(first, last)?
+                assert got.len() == want
+                for e in got { assert e.key >= first && e.key <= last && e.key % 10 == 0 }
+            }
+        }
+        assert t_text(db.scan(275, 315)?) == "280=v 290=v 300=v 310=v"
+    }
+}
+
+test "AC10 two levels survive close and open" {
+    provide { std.sys.MemFs } {
+        let db = Db.create("a.pdb", Limits { leaf_max: 4, inner_max: 252 }, 4)?
+        {
+            errdefer db.abandon()
+            t_fill(mut db, .Scatter, 200)?
+        }
+        db.close()?
+        let again = Db.open("a.pdb", 4)?
+        defer again.abandon()
+        for i in 1..=200u64 {
+            let key = t_Order.Scatter.key(i, 200)
+            assert again.get(key)? == .Some("v$key")
+        }
+        assert again.shape()?.height == 2
+        assert again.put(5, "after")?
+        assert again.get(5)? == .Some("after")
+    }
+}

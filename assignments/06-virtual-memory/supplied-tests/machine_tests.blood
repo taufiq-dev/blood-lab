@@ -1,0 +1,288 @@
+/// Part D with the TLB turned off: AC9 to AC12. The expected counts come from a separate program
+/// written in Python. Needs: Parts A to C, Config, Counts and Machine. Uses helpers from
+/// addr_tests.blood and policy_tests.blood.
+namespace vmem
+
+@derive(Copy)
+struct TOp { write: bool, va: u32, value: u8 }
+
+/// Random reads and writes. The pages are spread over several second-level tables, and only four
+/// bytes of each page are used, so that reads often meet earlier writes.
+fn t_ops(seed: u64, len: u64, pages: u64) -> Vec<TOp> {
+    let r = t_rng(seed)
+    let out: Vec<TOp> = []
+    for _ in 0..len {
+        let page = r.next(pages).to_u32() * 513
+        let va = page * 4096 + r.next(4).to_u32() * 1365
+        let write = r.next(3) == 0
+        let value = if write { r.next(256).to_u8() } else { 0u8 }
+        out.push(TOp { write, va, value })
+    }
+    out
+}
+
+fn t_future(ops: Vec<TOp>) -> Vec<u32> { [op.va / 4096 for op in ops] }
+
+/// A machine without a TLB that never needs OPT.
+fn t_machine(policy: Policy, frames: u32) -> Machine {
+    Machine.new(Config { frames, tlb_slots: 0, policy }, [])
+}
+
+/// "12 0 9 6 2": accesses, TLB hits, faults, evictions and write-backs.
+fn t_counts(m: Machine) -> str {
+    let c = m.counts()
+    "${c.accesses} ${c.tlb_hits} ${c.faults} ${c.evictions} ${c.write_backs}"
+}
+
+/// "3 PWA-": the frame and the flags. A dash alone is the empty entry.
+fn t_entry(e: Pte) -> str {
+    if e == Pte.empty() { return "-" }
+    "${e.frame()} ${t_flags(e)}"
+}
+
+/// "ok", or the refusal and its page.
+fn t_write(mut m: Machine, va: u32, value: u8) -> str {
+    try { m.write(va, value)?; "ok" } catch { ReadOnly { page } => "read only $page" }
+}
+
+/// Runs the operations and checks every read against a plain map of bytes.
+fn t_run(config: Config, ops: Vec<TOp>) -> Machine needs { std.test.Asserts } {
+    let m = Machine.new(config, move t_future(ops))
+    let flat: Map<u32, u8> = Map.new()
+    for op in ops {
+        if op.write {
+            assert t_write(mut m, op.va, op.value) == "ok"
+            flat.insert(op.va, op.value)
+        } else {
+            assert m.read(op.va) == (flat.get_cloned(op.va) ?? 0)
+        }
+    }
+    m
+}
+
+// ---- Loading on demand ----
+
+test "AC9 a new machine has loaded nothing" {
+    let m = t_machine(.Fifo, 3)
+    assert t_counts(m) == "0 0 0 0 0"
+    assert m.entry(0) == Pte.empty()
+    assert m.entry(0xFFFFF) == Pte.empty()
+}
+
+test "AC9 the first use of a page is a fault and reads zero" {
+    let m = t_machine(.Fifo, 3)
+    assert m.read(0x00403004) == 0
+    assert t_counts(m) == "1 0 1 0 0"
+    assert m.read(0x00403FFF) == 0
+    assert m.read(0xFFFFFFFF) == 0
+    assert t_counts(m) == "3 0 2 0 0"
+}
+
+test "AC9 a write is read back, and its neighbours stay zero" {
+    let m = t_machine(.Lru, 2)
+    assert t_write(mut m, 0x5007, 42) == "ok"
+    assert m.read(0x5007) == 42
+    assert m.read(0x5006) == 0
+    assert m.read(0x5008) == 0
+    assert m.read(0x6007) == 0
+    assert m.read(0x00405007) == 0
+    assert t_counts(m) == "6 0 3 1 1"
+}
+
+test "D3 empty frames are used from 0 upwards, and entries show the bits" {
+    let m = t_machine(.Fifo, 3)
+    let _ = m.read(9 * 4096)
+    assert t_write(mut m, 1027 * 4096, 1) == "ok"
+    let _ = m.read(4 * 4096)
+    assert t_write(mut m, 4 * 4096, 1) == "ok"
+    // Frame in the top 20 bits, then dirty 40, accessed 20, writable 2 and present 1, in hex.
+    assert m.entry(9).bits() == 0x0023
+    assert m.entry(1027).bits() == 0x1063
+    assert m.entry(4).bits() == 0x2063
+}
+
+// ---- Replacement and swap ----
+
+test "AC10 a written page survives being replaced" {
+    let m = t_machine(.Fifo, 1)
+    assert t_write(mut m, 0x1000, 11) == "ok"
+    assert t_write(mut m, 0x2000, 22) == "ok"
+    assert m.read(0x1000) == 11
+    assert m.read(0x2000) == 22
+    assert t_counts(m) == "4 0 4 3 2"
+}
+
+test "AC10 a page loaded into a used frame starts as zeros" {
+    let m = t_machine(.Fifo, 1)
+    assert t_write(mut m, 0x1005, 99) == "ok"
+    assert m.read(0x2005) == 0
+}
+
+test "AC10 only dirty pages are written back" {
+    let m = t_machine(.Fifo, 1)
+    let _ = m.read(0x1000)
+    let _ = m.read(0x2000)
+    assert t_counts(m) == "2 0 2 1 0"
+    assert t_write(mut m, 0x2000, 5) == "ok"
+    assert t_write(mut m, 0x2001, 6) == "ok"
+    let _ = m.read(0x3000)
+    assert t_counts(m) == "5 0 3 2 1"
+}
+
+test "AC10 a page that comes back is clean, and its swap copy stays good" {
+    let m = t_machine(.Fifo, 1)
+    assert t_write(mut m, 0x1000, 11) == "ok"
+    for _ in 0..3u64 {
+        let _ = m.read(0x2000)
+        assert m.read(0x1000) == 11
+        assert t_flags(m.entry(1)) == "PWA-"
+    }
+    assert t_counts(m) == "7 0 7 6 1"
+}
+
+test "AC10 a second write-back replaces the first" {
+    let m = t_machine(.Fifo, 1)
+    assert t_write(mut m, 0x1000, 11) == "ok"
+    let _ = m.read(0x2000)
+    assert t_write(mut m, 0x1000, 12) == "ok"
+    let _ = m.read(0x2000)
+    assert m.read(0x1000) == 12
+    assert t_counts(m) == "5 0 5 4 2"
+}
+
+test "D5 a replaced page has an empty entry, and the new page takes its frame" {
+    let m = t_machine(.Lru, 2)
+    let _ = m.read(0x1000)
+    let _ = m.read(0x2000)
+    let _ = m.read(0x1000)
+    let _ = m.read(0x3000)
+    assert m.entry(2) == Pte.empty()
+    assert m.entry(1).bits() == 0x0023
+    assert m.entry(3).bits() == 0x1023
+}
+
+test "AC9 every read returns the last write, whatever is replaced" (seed: u64) {
+    for policy in t_policies() {
+        for frames in [1u32, 2, 3, 5, 12] {
+            let _ = t_run(Config { frames, tlb_slots: 0, policy }, t_ops(seed + 40, 250, 9))
+        }
+    }
+}
+
+// ---- Counts ----
+
+test "AC11 the counts of two random runs" {
+    let want = [
+        "300 0 267 266 107", "300 0 229 227 101", "300 0 168 164 89", "300 0 75 68 51",
+        "300 0 267 266 107", "300 0 234 232 101", "300 0 173 169 88", "300 0 62 55 42",
+        "300 0 267 266 107", "300 0 229 227 101", "300 0 171 167 90", "300 0 61 54 41",
+        "300 0 267 266 107", "300 0 186 184 93", "300 0 104 100 64", "300 0 34 27 22",
+        "300 0 262 261 93", "300 0 225 223 86", "300 0 151 147 67", "300 0 63 56 43",
+        "300 0 262 261 93", "300 0 226 224 85", "300 0 158 154 67", "300 0 66 59 40",
+        "300 0 262 261 93", "300 0 225 223 86", "300 0 164 160 68", "300 0 63 56 44",
+        "300 0 262 261 93", "300 0 179 177 71", "300 0 97 93 51", "300 0 34 27 23",
+    ]
+    let i = 0u64
+    for seed in [21u64, 22] {
+        for policy in t_policies() {
+            for frames in [1u32, 2, 4, 7] {
+                let m = t_run(Config { frames, tlb_slots: 0, policy }, t_ops(seed, 300, 9))
+                assert t_counts(m) == want[i]
+                i += 1
+            }
+        }
+    }
+}
+
+test "AC11 the entries at the end of a random run" {
+    let want = [
+        "3 PWA-, -, -, -, 0 PWAD, -, 1 PWAD, -, 2 PWAD",
+        "1 PWAD, -, -, -, 3 PWAD, -, 2 PWAD, -, 0 PWAD",
+        "0 PWAD, -, -, -, 2 PWAD, -, 3 PWAD, -, 1 PWAD",
+        "2 PWAD, -, -, -, 0 PWAD, -, 1 PWAD, -, 3 PWAD",
+    ]
+    for i in 0..4u64 {
+        let m = t_run(Config { frames: 4, tlb_slots: 0, policy: t_policies()[i] }, t_ops(21, 300, 9))
+        let entries = [t_entry(m.entry(page * 513)) for page in 0..9u32]
+        assert std.text.join(entries, ", ") == want[i]
+    }
+}
+
+test "AC11 the machine and replay agree" (seed: u64) {
+    let ops = t_ops(seed + 70, 200, 8)
+    for policy in t_policies() {
+        for frames in 1..=8u32 {
+            let c = t_run(Config { frames, tlb_slots: 0, policy }, ops).counts()
+            let r = replay(policy, frames, t_future(ops))
+            assert c.accesses == 200
+            assert c.tlb_hits == 0
+            assert c.faults == r.faults
+            assert c.evictions == r.evicted.len()
+            assert c.write_backs <= c.evictions
+        }
+    }
+}
+
+// ---- Protection ----
+
+test "AC12 a protected page can be read but not written" {
+    let m = t_machine(.Fifo, 2)
+    assert t_write(mut m, 0x1000, 7) == "ok"
+    m.protect(1)
+    assert t_write(mut m, 0x1000, 8) == "read only 1"
+    assert m.read(0x1000) == 7
+    assert t_write(mut m, 0x2000, 9) == "ok"
+}
+
+test "AC12 protect changes only the writable bit, so the data still gets written back" {
+    let m = t_machine(.Fifo, 1)
+    assert t_write(mut m, 0x1000, 7) == "ok"
+    m.protect(1)
+    assert t_flags(m.entry(1)) == "P-AD"
+    let _ = m.read(0x2000)
+    assert t_counts(m) == "2 0 2 1 1"
+    assert m.read(0x1000) == 7
+    assert t_flags(m.entry(1)) == "P-A-"
+    assert t_write(mut m, 0x1000, 8) == "read only 1"
+}
+
+test "AC12 protect works before the page is first used" {
+    let m = t_machine(.Fifo, 1)
+    m.protect(1027)
+    assert m.entry(1027) == Pte.empty()
+    assert t_counts(m) == "0 0 0 0 0"
+    assert m.read(0x00403004) == 0
+    assert t_write(mut m, 0x00403004, 1) == "read only 1027"
+    assert m.read(0x00403004) == 0
+}
+
+test "AC12 a refused write still uses the page" {
+    let m = t_machine(.Lru, 2)
+    m.protect(1)
+    // The page is loaded, but the accessed and dirty bits stay clear.
+    assert t_write(mut m, 0x1000, 1) == "read only 1"
+    assert t_counts(m) == "1 0 1 0 0"
+    assert t_flags(m.entry(1)) == "P---"
+    // Page 1 is used again after page 2, so page 2 is the one replaced.
+    let _ = m.read(0x2000)
+    assert t_write(mut m, 0x1000, 1) == "read only 1"
+    let _ = m.read(0x3000)
+    assert t_flags(m.entry(1)) == "P---"
+    assert m.entry(2) == Pte.empty()
+    assert t_counts(m) == "4 0 3 1 0"
+}
+
+test "AC12 refused writes count when OPT looks ahead" {
+    let m = Machine.new(Config { frames: 2, tlb_slots: 0, policy: .Opt }, t_pages("1 2 1 3 1 2 3"))
+    m.protect(1)
+    let _ = m.read(0x1000)
+    let _ = m.read(0x2000)
+    assert t_write(mut m, 0x1000, 1) == "read only 1"
+    let _ = m.read(0x3000)
+    assert m.entry(2) == Pte.empty()
+    assert t_write(mut m, 0x1000, 1) == "read only 1"
+    let _ = m.read(0x2000)
+    assert m.entry(1) == Pte.empty()
+    let _ = m.read(0x3000)
+    assert t_counts(m) == "7 0 4 2 0"
+}

@@ -1,0 +1,251 @@
+/// The rest of Part C: AC13 and AC14. Needs: Heap.realloc.
+/// Uses helpers from every test file before this one: block, alloc, free, check and fit.
+namespace heap
+
+/// `t_play` with one more kind of step: "r0:60" resizes block 0 to 60 bytes. It also checks the
+/// heap after every step.
+fn t_play_all(fit: Fit, capacity: u64, script: str) -> str needs { std.test.Asserts } fails { BadCapacity } {
+    let h = Heap.new(capacity, fit)?
+    let addrs: Vec<u64> = []
+    let out = ""
+    for step in script.split(" ") {
+        let args = step.split(":")
+        let n = t_number(args[0][1..])
+        if step.starts_with("a") {
+            let got = t_alloc(mut h, n)
+            addrs.push(t_number(got))
+            out.push("$got ")
+        } else if step.starts_with("f") {
+            out.push("${t_free(mut h, addrs[n])} ")
+        } else {
+            let got = t_realloc(mut h, addrs[n], t_number(args[1]))
+            if t_number(got) > 0 { addrs[n] = t_number(got) }
+            out.push("$got ")
+        }
+        assert t_check(h) == "sound"
+    }
+    out.push(h.map())
+    out
+}
+
+fn t_realloc(mut h: Heap, addr: u64, size: u64) -> str {
+    try { "${h.realloc(addr, size)?}" } catch { e => t_error(e) }
+}
+
+/// Writes a different pattern for each `key` over a whole payload.
+fn t_pattern(mut h: Heap, addr: u64, key: u64) fails { HeapError } {
+    let p = h.payload_mut(addr)?
+    for i in 0..p.len() { p[i] = ((i * 7 + key) % 251).to_u8() }
+}
+
+/// How many bytes at the start of a payload still have that pattern.
+fn t_kept(h: Heap, addr: u64, key: u64) -> u64 fails { HeapError } {
+    let p = h.payload(addr)?
+    for i in 0..p.len() { if p[i] != ((i * 7 + key) % 251).to_u8() { return i } }
+    p.len()
+}
+
+// ---- Staying in place ----
+
+test "AC13 the same block size changes nothing" {
+    assert t_play_all(.First, 512, "a40 a24 r0:48 r0:33 r0:40")? == "16 80 16 16 16 |###|##|......................."
+}
+
+test "AC13 shrinking frees the end of the block" {
+    assert t_play_all(.First, 512, "a100 a24 r0:20")? == "16 144 16 |##|....|##|..................."
+    assert t_play_all(.First, 512, "a100 r0:1")? == "16 16 |#|............................"
+}
+
+test "AC13 shrinking by 16 bytes needs a free block after it" {
+    assert t_play_all(.First, 512, "a40 a24 r0:20")? == "16 80 16 |###|##|......................."
+    assert t_play_all(.First, 512, "a40 a24 a24 f1 r0:20")? == "16 80 128 ok 16 |##|...|##|...................."
+}
+
+test "AC13 the freed end merges with the free block after it" {
+    assert t_play_all(.First, 512, "a100 a24 a24 f1 r0:50")? == "16 144 192 ok 16 |####|.....|##|................"
+}
+
+test "AC13 growing takes only what it needs from the free block after it" {
+    assert t_play_all(.First, 512, "a24 a100 a24 f1 r0:60")? == "16 64 192 ok 16 |####|.....|##|................"
+    assert t_play_all(.First, 512, "a24 r0:400")? == "16 16 |#########################|...."
+}
+
+test "AC13 growing takes the whole free block when 16 bytes or nothing would be left" {
+    assert t_play_all(.First, 512, "a24 a100 a24 f1 r0:150")? == "16 64 192 ok 16 |##########|##|................"
+    assert t_play_all(.First, 512, "a24 a100 a24 f1 r0:160")? == "16 64 192 ok 16 |##########|##|................"
+    assert t_play_all(.First, 512, "a24 r0:480 r0:481")? == "16 16 full |##############################"
+}
+
+// ---- Moving ----
+
+test "AC13 a block moves when the block after it is used" {
+    assert t_play_all(.First, 512, "a24 a24 r0:60")? == "16 64 112 |..|##|####|..................."
+    assert t_play_all(.First, 512, "a24 a24 a24 f0 r1:60")? == "16 64 112 ok 160 |.....|##|####|................"
+}
+
+test "AC13 a block moves when the free block after it is too small" {
+    assert t_play_all(.First, 512, "a24 a16 a100 f1 r0:100")? == "16 64 96 ok 224 |....|#######|#######|........."
+}
+
+test "AC13 the free block before it is used only by moving there" {
+    assert t_play_all(.First, 512, "a100 a24 a24 f0 r1:100")? == "16 144 192 ok 16 |#######|..|##|................"
+    assert t_play_all(.First, 512, "a40 a40 a24 f0 r1:70")? == "16 80 144 ok 192 |.......|##|#####|............."
+}
+
+test "AC13 the old block is still in use while the new one is chosen" {
+    assert t_play_all(.First, 256, "a24 a24 a24 f0 r1:60 r1:80 a60")? == "16 64 112 ok 160 160 16 |#####|##|#####"
+    assert t_play_all(.First, 256, "a100 a50 r0:150")? == "16 144 full |#######|####|."
+}
+
+test "AC13 moving uses the heap's own fit" {
+    assert t_play_all(.Best, 640, "a24 a200 a24 a70 a24 f1 f3 r0:60")? == "16 64 288 336 432 ok ok 16 |####|...........|##|.....|##|........."
+    assert t_play_all(.Next, 640, "a24 a200 a24 f1 r2:20 r0:60 a40")? == "16 64 288 ok 288 16 336 |####|...........|##|###|.............."
+    assert t_play_all(.Next, 640, "a24 a24 r0:60 a24")? == "16 64 112 192 |..|##|####|##|........................"
+}
+
+test "AC13 resizing in place leaves the next-fit cursor alone" {
+    assert t_play_all(.Next, 512, "a40 a40 a40 r0:20 a16")? == "16 80 144 16 208 |###|###|###|#|................"
+    assert t_play_all(.Next, 512, "a40 a40 f0 a40 r2:200 a16")? == "16 80 ok 144 144 368 |...|###|#############|#|......"
+}
+
+test "AC13 moving a block moves the next-fit cursor past the new block" {
+    assert t_play_all(.Next, 512, "a24 a24 a24 a24 a288 f2 f4 r0:60 a16")? == "16 64 112 160 208 ok ok 208 288 |..|##|..|##|####|#|..........."
+}
+
+test "AC13 a cursor whose block disappears moves to the block that covers it" {
+    assert t_play_all(.Next, 512, "a40 a40 r1:100 a16")? == "16 80 80 208 |###|#######|#|................"
+    assert t_play_all(.Next, 512, "a40 a100 r1:20 a16")? == "16 80 80 128 |###|##|#|....................."
+    assert t_play_all(.Next, 320, "a40 a40 a40 a60 f0 f2 a40 r1:100 a16")? == "16 80 144 208 ok ok 16 80 288 |###|#######|####|#"
+}
+
+// ---- Bytes ----
+
+test "AC14 growing in place keeps every byte" {
+    let h = Heap.new(512, .First)?
+    let a = h.alloc(40)?
+    t_pattern(mut h, a, 5)?
+    assert h.realloc(a, 300)? == a
+    assert t_kept(h, a, 5)? >= 48
+}
+
+test "AC14 shrinking keeps the bytes that still fit" {
+    let h = Heap.new(512, .First)?
+    let a = h.alloc(200)?
+    t_pattern(mut h, a, 9)?
+    assert h.realloc(a, 50)? == a
+    assert h.payload(a)?.len() == 64
+    assert t_kept(h, a, 9)? == 64
+}
+
+test "AC14 moving copies the whole old payload" {
+    let h = Heap.new(512, .First)?
+    let a = h.alloc(34)?
+    let b = h.alloc(34)?
+    t_pattern(mut h, a, 5)?
+    t_pattern(mut h, b, 80)?
+    let new = h.realloc(a, 150)?
+    assert new == 144
+    assert t_kept(h, new, 5)? >= 48
+    assert t_kept(h, b, 80)? == 48
+    assert t_payload(h, a) == "freed"
+}
+
+test "AC14 a failed realloc changes nothing" {
+    let h = Heap.new(512, .First)?
+    let a = h.alloc(100)?
+    let b = h.alloc(100)?
+    t_pattern(mut h, a, 1)?
+    t_pattern(mut h, b, 2)?
+    h.free(h.alloc(16)?)?
+    let before = h.raw().to_vec()
+    assert t_realloc(mut h, a, 300) == "full"
+    assert t_realloc(mut h, a, 18446744073709551615) == "full"
+    assert t_realloc(mut h, a, 0) == "zero"
+    assert t_realloc(mut h, a + 16, 10) == "bad"
+    assert t_realloc(mut h, a + 16, 0) == "bad"
+    assert t_realloc(mut h, 0, 10) == "bad"
+    assert t_realloc(mut h, 400, 10) == "freed"
+    assert t_realloc(mut h, 400, 0) == "freed"
+    assert std.bytes.eq(h.raw(), before)
+}
+
+// ---- Many requests ----
+
+/// `t_churn`, but in a heap of 6144 bytes, and two out of three requests for a used
+/// block resize it.
+fn t_churn_all(fit: Fit) -> str needs { std.test.Asserts } fails { BadCapacity, HeapError } {
+    let h = Heap.new(6144, fit)?
+    let slots: Vec<u64> = []
+    for _ in 0..40u64 { slots.push(0) }
+    let state = 2024u64
+    let sum = 0u64
+    let failed = 0u64
+    let out = ""
+    for round in 1..=1000u64 {
+        let i = t_next(mut state, slots.len())
+        if slots[i] != 0 && t_next(mut state, 3) == 0 {
+            h.free(slots[i])?
+            slots[i] = 0
+        } else {
+            let got = if slots[i] == 0 { t_alloc(mut h, 1 + t_next(mut state, 220)) } else {
+                t_realloc(mut h, slots[i], 1 + t_next(mut state, 300))
+            }
+            if got == "full" { failed += 1 } else { slots[i] = t_number(got) }
+            t_mix(mut sum, slots[i])
+        }
+        assert t_check(h) == "sound"
+        if round % 200 == 0 { out.push("$sum ") }
+    }
+    "$out$failed ${h.map()}"
+}
+
+test "AC13 first fit over 1000 requests with realloc" {
+    assert t_churn_all(.First)? == "11091865256366211088 7948515909746992688 17531566483255961584 7236505773913537632 16966443976605516240 85 |####|##########|###|###|#####|######|#####|..|######|........|########|..........|##############|###########|...|########|..........|###########|.....|#########|######|......|########|.|#|############|###########|.......|#########|.|##############|.....................|#############|...|##############|#######|.................|##############|###############|#####|#########|......"
+}
+
+test "AC13 best fit over 1000 requests with realloc" {
+    assert t_churn_all(.Best)? == "1647792772278779696 13290140535016309776 16732257468752813328 8142068771104416000 11187485214091488304 61 |...........|##|........|#####|#######|...................|#####|....................|####|.....|#|####|..|######|......|###########|.....|########|#####|.....|#|############|...............................|#####|.........|##################|.....|#########|#|##############|.|#####|....|#######|###########|....|###############|................|########|............................"
+}
+
+test "AC13 next fit over 1000 requests with realloc" {
+    assert t_churn_all(.Next)? == "4723677784702895712 4357916631468922176 7264114564954082400 5577470252139513856 9562856272412667056 83 |#########|###|#|#########|..|##################|..|######|##############|.......|##########|.|##|..|##|...|###########|#####|..............................|########|..........................|#############|...................|#####|######|......|######|....|##########|#############|.............|############|...|######|..|#####|.....|###########|...|#####|.....|#########|#|......"
+}
+
+test "AC14 random requests with realloc: every byte survives" (seed: u64, mut random: std.Tape) {
+    let fits: Vec<Fit> = [.First, .Best, .Next]
+    let h = Heap.new(1024, fits[random.pick(3)])?
+    let live: Vec<TLive> = []
+    for round in 0..60u64 {
+        let request = 1 + random.pick(150)
+        let value = ((seed * 60 + round) % 251 + 1).to_u8()
+        let action = if live.is_empty() { 0 } else { random.pick(5) }
+        if action < 2 {
+            let got = t_alloc(mut h, request)
+            if got != "full" {
+                let addr = t_number(got)
+                live.push(TLive { addr, len: h.payload(addr)?.len(), value })
+                t_stamp(mut h, addr, value)?
+            }
+        } else if action == 2 {
+            let gone = live.swap_remove(random.pick(live.len()))?
+            h.free(gone.addr)?
+        } else {
+            let i = random.pick(live.len())
+            let old = live[i]
+            let got = t_realloc(mut h, old.addr, request)
+            if got != "full" {
+                let addr = t_number(got)
+                let len = h.payload(addr)?.len()
+                assert len >= request && len < request + 32
+                let kept = h.payload(addr)?
+                for k in 0..std.num.min(len, old.len) { assert kept[k] == old.value }
+                live[i] = TLive { addr, len, value }
+                t_stamp(mut h, addr, value)?
+            }
+        }
+        t_agree(h, live)?
+    }
+    for x in live { h.free(x.addr)? }
+    assert h.blocks().len() == 1
+    assert h.blocks()[0] == Block { at: 8, size: 1008, used: false }
+}

@@ -1,0 +1,6 @@
+Package {
+    name: "pagedb"
+    version: "0.1.0"
+    entry: "pagedb.main"
+    toolchain: "0.0.21"
+}

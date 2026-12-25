@@ -1,0 +1,189 @@
+/// Part B, second half: AC9 to AC12. Balanced insertion, checked with your own `check_rules`,
+/// which rules_tests.blood has already proved. Nothing here expects one particular tree.
+/// Needs: TreeMap.insert.
+/// Uses helpers from traversal_tests.blood and rules_tests.blood.
+namespace ordmap
+
+// ---- A simple slow map to compare with ----
+
+/// Pairs in key order, found by looking at every one of them.
+struct TModel { items: Vec<(i64, i64)> }
+
+fn TModel.insert(mut m: TModel, key: i64, value: i64) -> Option<i64> {
+    let at = 0u64
+    while at < m.items.len() && m.items[at].0 < key { at += 1 }
+    if at < m.items.len() && m.items[at].0 == key {
+        let old = m.items[at].1
+        m.items[at].1 = value
+        return .Some(old)
+    }
+    let _ = try m.items.insert(at, (key, value))
+    .None
+}
+
+fn TModel.remove(mut m: TModel, key: i64) -> Option<i64> {
+    for at in 0..m.items.len() {
+        if m.items[at].0 == key {
+            let old = m.items[at].1
+            let _ = try m.items.remove(at)
+            return .Some(old)
+        }
+    }
+    .None
+}
+
+fn TModel.keys(m: TModel) -> Vec<i64> { [e.0 for e in m.items] }
+
+/// Asserts the red-black rules, the height bound 2^height <= (n + 1)^2, and the length.
+fn t_legal(t: TreeMap<i64, i64>) needs { std.test.Asserts } {
+    let s = t.shape()
+    assert (try check_rules(s)).is_ok()
+    let n = t.len()
+    assert (1u64 << s.height()) <= (n + 1) * (n + 1)
+    assert t.keys(.Pre).len() == n
+}
+
+/// Asserts that the tree is legal and holds exactly the model's entries.
+fn t_same(t: TreeMap<i64, i64>, m: TModel) needs { std.test.Asserts } {
+    t_legal(t)
+    assert t.keys(.In) == m.keys()
+    for e in m.items { assert (t.get(e.0) ?? -1) == e.1 }
+}
+
+fn t_balanced(keys: Vec<i64>) -> TreeMap<i64, i64> {
+    let t = TreeMap.new<i64, i64>()
+    for k in keys { let _ = t.insert(k, k * 10) }
+    t
+}
+
+/// 1 to n in the order numbered `pick`, from 0 to n! - 1.
+fn t_permutation(n: u64, pick: u64) -> Vec<i64> {
+    let left: Vec<i64> = [i.to_i64() for i in 1..=n]
+    let out: Vec<i64> = []
+    let rest = pick
+    while !left.is_empty() {
+        let at = rest % left.len()
+        rest = rest / left.len()
+        out.push(left[at])
+        let _ = try left.remove(at)
+    }
+    out
+}
+
+// ---- Balanced insertion ----
+
+test "AC9 every order of 1 to 7 keys gives a legal tree" {
+    let ways = 1u64
+    for n in 1..=7u64 {
+        ways *= n
+        for pick in 0..ways {
+            let t = t_balanced(t_permutation(n, pick))
+            assert (try check_rules(t.shape())).is_ok()
+            assert t.keys(.In) == [k for k in 1..=n.to_i64()]
+        }
+    }
+}
+
+test "AC10 sorted input stays legal after every insertion" {
+    let up = TreeMap.new<i64, i64>()
+    let down = TreeMap.new<i64, i64>()
+    for k in 1..=300i64 {
+        assert up.insert(k, k).is_none()
+        assert down.insert(301 - k, k).is_none()
+        t_legal(up)
+        t_legal(down)
+    }
+}
+
+test "AC10 1,000 sorted keys: height 1,000 unbalanced, 19 or less balanced" {
+    let keys: Vec<i64> = [k for k in 1..=1000i64]
+    assert t_unbalanced(keys).shape().height() == 1000
+    assert t_balanced(keys).shape().height() <= 19
+}
+
+test "B6 a repeated key replaces the value and hands back the old one" {
+    let t = t_balanced([k for k in 1..=50i64])
+    for k in 1..=50i64 {
+        assert t.insert(k, -k) == .Some(k * 10)
+        assert t.len() == 50
+    }
+    t_legal(t)
+    for k in 1..=50i64 { assert t.get(k)? == -k }
+}
+
+test "A6 the traversals follow rotated links" {
+    let state = 99u64
+    let t = t_balanced([t_next(mut state) for _ in 0..500u64])
+    let copy = t_unbalanced(t.keys(.Pre))
+    assert copy.keys(.Post) == t.keys(.Post)
+    assert copy.keys(.Level) == t.keys(.Level)
+    assert t_text(copy.shape()) == t_text(t.shape())
+}
+
+test "AC11 random insertions match a slow model" (seed: u64, mut random: std.Tape) {
+    let t = TreeMap.new<i64, i64>()
+    let m = TModel { items: [] }
+    for i in 0..120i64 {
+        let key = random.pick(60).to_i64()
+        assert t.insert(key, i) == m.insert(key, i)
+        t_same(t, m)
+    }
+}
+
+test "AC11 20,000 insertions match the Python program" {
+    let state = 7u64
+    let t = TreeMap.new<i64, i64>()
+    let hits = 0u64
+    let handed_back = 0i64
+    for i in 0..20000i64 {
+        let key = t_next(mut state) % 1000
+        let _ = t_next(mut state)
+        if t.insert(key, i) is .Some(old) {
+            hits += 1
+            handed_back = (handed_back + old) % 1000003
+        }
+    }
+    t_legal(t)
+    assert t.len() == 1000
+    assert hits == 19000
+    assert handed_back == 7573
+    let flat: Vec<i64> = []
+    for k in t.keys(.In) { flat.push(k); flat.push(t.get(k)?) }
+    assert t_digest(flat) == 965842115
+}
+
+test "B6 text keys work" {
+    let t = TreeMap.new<str, u64>()
+    for i in 0..200u64 { let _ = t.insert("key ${i * 37 % 200}", i) }
+    assert t.len() == 200
+    let keys = t.keys(.In)
+    for i in 1..200u64 { assert keys[i - 1] < keys[i] }
+    assert t.get("key 37")? == 1
+    assert t.get_view("key 200").is_none()
+}
+
+// ---- Cost: 20,000 steps for each operation on average ----
+
+/// 0, 2, 4, up to 131,070: the even numbers, 65,536 of them, inserted in rising order.
+/// The trap `step_budget_exceeded` here means that insertion visits far too many nodes.
+@budget(max_steps: 1310720000)
+fn t_large() -> TreeMap<i64, i64> {
+    let t = TreeMap.new<i64, i64>()
+    for k in 0..65536i64 { let _ = t.insert(k * 2, k) }
+    t
+}
+
+/// The trap `step_budget_exceeded` here means that a lookup visits far too many nodes.
+@budget(max_steps: 20000000)
+fn t_cheap_gets(t: TreeMap<i64, i64>) -> u64 {
+    let found = 0u64
+    for i in 0..1000i64 { if t.get_view(i * 61).is_some() { found += 1 } }
+    found
+}
+
+test "AC12 lookups and insertions in a map of 65,536 keys stay cheap" {
+    let t = t_large()
+    assert t.len() == 65536
+    assert t_cheap_gets(t) == 500
+    t_legal(t)
+}

@@ -1,0 +1,242 @@
+/// Part B: AC3 to AC5. Reads the finished table straight out of physical memory, as a processor
+/// would. Needs: all of Parts A and B. Uses helpers from addr_tests.blood.
+namespace vmem
+
+/// What a processor finds for `page`: "D:TTTTT E:EEEEE", the directory entry and the table entry
+/// as numbers, or "no table".
+fn t_walk(m: PhysMem, t: PageTable, page: u32) -> str {
+    let dir = m.read_u32(t.root() * 4096 + page / 1024 * 4)
+    if dir % 2 == 0 { return "no table" }
+    let entry = m.read_u32(dir / 4096 * 4096 + page % 1024 * 4)
+    "$dir $entry"
+}
+
+/// The physical address, or the name of the fault and its page.
+fn t_translate(t: PageTable, mut m: PhysMem, va: u32, access: Access) -> str {
+    try { "${t.translate(mut m, va, access)?}" } catch {
+        NotPresent { page } => "not present $page"
+        ReadOnly { page } => "read only $page"
+    }
+}
+
+// ---- Physical memory ----
+
+test "B1 physical memory starts as zeros" {
+    let m = PhysMem.new(2)
+    assert m.frames() == 2
+    for pa in [0u32, 1, 4095, 4096, 8191] { assert m.read_u8(pa) == 0 }
+}
+
+test "B1 a byte lands where it was written and nowhere else" {
+    let m = PhysMem.new(2)
+    m.write_u8(4096, 7)
+    m.write_u8(8191, 255)
+    assert m.read_u8(4096) == 7
+    assert m.read_u8(8191) == 255
+    assert m.read_u8(4095) == 0
+    assert m.read_u8(4097) == 0
+}
+
+test "B2 a 32-bit number is stored lowest byte first" {
+    let m = PhysMem.new(1)
+    m.write_u32(8, 0x11223344)
+    assert m.read_u8(8) == 0x44
+    assert m.read_u8(9) == 0x33
+    assert m.read_u8(10) == 0x22
+    assert m.read_u8(11) == 0x11
+    assert m.read_u8(12) == 0
+    assert m.read_u32(8) == 0x11223344
+    m.write_u8(11, 0xFF)
+    assert m.read_u32(8) == 0xFF223344
+}
+
+test "B3 add_frame adds one frame of zeros at the end" {
+    let m = PhysMem.new(2)
+    m.write_u8(8191, 9)
+    assert m.add_frame() == 2
+    assert m.add_frame() == 3
+    assert m.frames() == 4
+    assert m.read_u8(8191) == 9
+    assert m.read_u8(8192) == 0
+    assert m.read_u8(16383) == 0
+}
+
+test "B4 frame shows one frame and fill_frame replaces one" {
+    let m = PhysMem.new(3)
+    m.write_u8(4096, 1)
+    m.write_u8(8191, 2)
+    let copy = m.frame(1).to_vec()
+    assert copy.len() == 4096
+    assert copy[0] == 1
+    assert copy[4095] == 2
+    m.fill_frame(2, copy)
+    assert m.read_u8(8192) == 1
+    assert m.read_u8(12287) == 2
+    m.fill_frame(1, std.Vec.zeroed_u8(4096))
+    assert m.read_u8(4096) == 0
+    assert m.read_u8(8191) == 0
+    assert m.read_u8(8192) == 1
+    assert m.frames() == 3
+}
+
+// ---- The table in memory ----
+
+test "AC3 a new table is one frame of zeros after the data frames" {
+    let m = PhysMem.new(4)
+    let t = PageTable.new(mut m)
+    assert t.root() == 4
+    assert m.frames() == 5
+    for page in [0u32, 1, 1023, 1024, 0xFFFFF] {
+        assert t.entry(m, page) == Pte.empty()
+        assert t_walk(m, t, page) == "no table"
+    }
+    assert m.frames() == 5
+}
+
+test "AC3 second-level tables appear only when a page needs one" {
+    let m = PhysMem.new(4)
+    let t = PageTable.new(mut m)
+    t.set(mut m, 0, Pte.new(3, true))
+    assert m.frames() == 6
+    t.set(mut m, 1023, Pte.new(2, true))
+    assert m.frames() == 6
+    t.set(mut m, 1024, Pte.new(1, true))
+    assert m.frames() == 7
+    t.set(mut m, 0xFFFFF, Pte.new(0, false))
+    assert m.frames() == 8
+    t.set(mut m, 0, Pte.new(0, true))
+    assert m.frames() == 8
+}
+
+test "AC3 the entries lie where the processor looks" {
+    let m = PhysMem.new(4)
+    let t = PageTable.new(mut m)
+    t.set(mut m, 1027, Pte.new(3, true))
+    t.set(mut m, 5, Pte.new(2, false))
+    // Directory entries: frames 5 and 6, present and writable. 5 * 4096 + 3 = 20483.
+    assert t_walk(m, t, 1027) == "20483 12291"
+    assert t_walk(m, t, 5) == "24579 8193"
+    assert t_walk(m, t, 1026) == "20483 0"
+    assert t_walk(m, t, 2048) == "no table"
+    // The same entries by hand: root frame 4, directory index 1; table frame 5, index 3.
+    assert m.read_u32(4 * 4096 + 4) == 20483
+    assert m.read_u32(5 * 4096 + 12) == 12291
+}
+
+test "B6 entry returns what set stored, and set replaces it" {
+    let m = PhysMem.new(2)
+    let t = PageTable.new(mut m)
+    let e = Pte.new(1, false).with_accessed().with_dirty()
+    t.set(mut m, 700, e)
+    assert t.entry(m, 700) == e
+    assert t.entry(m, 701) == Pte.empty()
+    assert t.entry(m, 700 + 1024) == Pte.empty()
+    t.set(mut m, 700, Pte.empty())
+    assert t.entry(m, 700) == Pte.empty()
+}
+
+test "two tables share one memory" {
+    let m = PhysMem.new(2)
+    let a = PageTable.new(mut m)
+    let b = PageTable.new(mut m)
+    a.set(mut m, 9, Pte.new(0, true))
+    b.set(mut m, 9, Pte.new(1, true))
+    assert a.entry(m, 9).frame() == 0
+    assert b.entry(m, 9).frame() == 1
+    assert a.root() == 2
+    assert b.root() == 3
+}
+
+// ---- Translation ----
+
+test "AC4 translate joins the frame and the offset" {
+    let m = PhysMem.new(4)
+    let t = PageTable.new(mut m)
+    t.set(mut m, 1027, Pte.new(3, true))
+    assert t_translate(t, mut m, 0x00403004, .Read) == "12292"
+    assert t_translate(t, mut m, 0x00403FFF, .Write) == "16383"
+}
+
+test "AC4 a read sets accessed, and a write sets accessed and dirty" {
+    let m = PhysMem.new(4)
+    let t = PageTable.new(mut m)
+    t.set(mut m, 5, Pte.new(2, true))
+    assert t_flags(t.entry(m, 5)) == "PW--"
+    let _ = t_translate(t, mut m, 5 * 4096, .Read)
+    assert t_flags(t.entry(m, 5)) == "PWA-"
+    let _ = t_translate(t, mut m, 5 * 4096, .Write)
+    assert t_flags(t.entry(m, 5)) == "PWAD"
+    let _ = t_translate(t, mut m, 5 * 4096, .Read)
+    assert t_flags(t.entry(m, 5)) == "PWAD"
+}
+
+test "AC4 a write alone sets both bits, and directory entries never change" {
+    let m = PhysMem.new(4)
+    let t = PageTable.new(mut m)
+    t.set(mut m, 5, Pte.new(2, true))
+    let _ = t_translate(t, mut m, 5 * 4096 + 1, .Write)
+    assert t_flags(t.entry(m, 5)) == "PWAD"
+    assert t_walk(m, t, 5) == "20483 8291"
+}
+
+test "AC4 a missing page fails with NotPresent" {
+    let m = PhysMem.new(4)
+    let t = PageTable.new(mut m)
+    assert t_translate(t, mut m, 0xDEADBEEF, .Read) == "not present 912091"
+    t.set(mut m, 5, Pte.new(2, true))
+    assert t_translate(t, mut m, 6 * 4096, .Write) == "not present 6"
+    assert t_translate(t, mut m, (5 + 1024) * 4096, .Read) == "not present 1029"
+    t.set(mut m, 5, Pte.empty())
+    assert t_translate(t, mut m, 5 * 4096, .Read) == "not present 5"
+    assert m.frames() == 6
+}
+
+test "AC4 a write to a read-only page fails and changes nothing" {
+    let m = PhysMem.new(4)
+    let t = PageTable.new(mut m)
+    t.set(mut m, 5, Pte.new(2, false))
+    assert t_translate(t, mut m, 5 * 4096, .Write) == "read only 5"
+    assert t_flags(t.entry(m, 5)) == "P---"
+    assert t_translate(t, mut m, 5 * 4096 + 6, .Read) == "8198"
+    assert t_flags(t.entry(m, 5)) == "P-A-"
+}
+
+test "AC4 not present is checked before read-only" {
+    let m = PhysMem.new(4)
+    let t = PageTable.new(mut m)
+    t.set(mut m, 5, Pte.from_bits(0x2000))
+    assert t_translate(t, mut m, 5 * 4096, .Write) == "not present 5"
+}
+
+// ---- Random tables against a plain map ----
+
+test "AC5 a random table agrees with a plain map" (seed: u64) {
+    let r = t_rng(seed + 100)
+    let m = PhysMem.new(16)
+    let t = PageTable.new(mut m)
+    let model: Map<u32, u32> = Map.new()
+    let tables: Set<u32> = Set.new()
+    for _ in 0..400u64 {
+        // Six directory slots and 40 pages in each, so pages are often set twice.
+        let page = (r.next(6) * 170 * 1024 + r.next(40) * 25).to_u32()
+        let frame = r.next(16).to_u32()
+        if r.next(4) == 0 {
+            if model.contains(page) { t.set(mut m, page, Pte.empty()); let _ = model.remove(page) }
+        } else {
+            t.set(mut m, page, Pte.new(frame, true))
+            model.insert(page, frame)
+            let _ = tables.insert(page / 1024)
+        }
+    }
+    assert m.frames().to_u64() == 17 + tables.len()
+    for d in 0..6u32 {
+        for i in 0..1024u32 {
+            let page = d * 170 * 1024 + i
+            let want = match model.get_cloned(page) {
+                .Some(frame) => "${frame * 4096 + 77}"
+                .None => "not present $page"
+            }
+            assert t_translate(t, mut m, page * 4096 + 77, .Read) == want
+        }
+    }
+}

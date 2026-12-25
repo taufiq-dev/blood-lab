@@ -1,0 +1,21 @@
+/// Part C with a computer player. Uses helpers from game_tests.blood.
+namespace othello
+
+test "the computer answers as White" {
+    let out = t_run("d3\n", .Human, .Computer { depth: 1 })?
+    assert out.contains("White (O) plays c3.\n")
+    assert !out.contains("White (O) to move: ")
+    assert t_times(out, "Black (X) to move: ") == 2
+}
+
+test "the computer opens as Black" {
+    let out = t_run("", .Computer { depth: 2 }, .Human)?
+    assert out.contains("Black (X) plays d3.\n")
+    assert out.contains("White (O) to move: ")
+}
+
+test "AC13 the computer plays itself without reading input" {
+    let out = t_run("", .Computer { depth: 1 }, .Computer { depth: 1 })?
+    assert out.ends_with("Black (X): 19  White (O): 45\nGame over: White wins 45-19.\n")
+    assert !out.contains("to move: ")
+}

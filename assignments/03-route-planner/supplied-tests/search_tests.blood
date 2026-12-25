@@ -1,0 +1,243 @@
+/// Part C, searching maps: AC16 to AC20. The numbers come from a separate model in Python.
+/// Needs: Algorithm, Search, Grid.estimate, find_route, fewest_steps, and all of Part B.
+/// Uses helpers from hops_tests.blood, costs_tests.blood and grid_tests.blood.
+namespace routes
+
+// ---- Helpers ----
+
+/// A map with the numbers it must give. The counts include the start and the goal.
+struct TKnown { map: str, cost: Option<u64>, fewest: Option<u64>, dijkstra: u64, astar: u64 }
+
+fn t_known() -> Vec<TKnown> {
+    [
+        TKnown { map: "S%G\n...\n", cost: .Some(4), fewest: .Some(2), dijkstra: 6, astar: 5 },
+        TKnown { map: "S%..~~...G\n.##.~~.%..\n.#..~~.%..\n.#.%~~..:.\n....:..:..\n.%%.~~.#..\n", cost: .Some(18), fewest: .Some(9), dijkstra: 48, astar: 25 },
+        TKnown { map: "S..#G\n.%.##\n.....\n", cost: .None, fewest: .None, dijkstra: 11, astar: 11 },
+        TKnown { map: "GS\n", cost: .Some(1), fewest: .Some(1), dijkstra: 2, astar: 2 },
+        TKnown { map: "~.S..:%.G..\n", cost: .Some(10), fewest: .Some(6), dijkstra: 9, astar: 8 },
+        TKnown { map: "G\n:\n.\n~\nS\n.\n", cost: .Some(12), fewest: .Some(4), dijkstra: 6, astar: 6 },
+        // Open ground: many routes tie, so the order of the heap decides how many squares it takes.
+        TKnown { map: "S.......\n........\n........\n........\n........\n........\n........\n.......G\n", cost: .Some(14), fewest: .Some(14), dijkstra: 64, astar: 15 },
+        TKnown { map: ".......\n.......\n..S....\n.......\n....G..\n.......\n.......\n", cost: .Some(4), fewest: .Some(4), dijkstra: 30, astar: 5 },
+        // A dead end between the start and the goal, then a maze.
+        TKnown { map: "..........\n.########.\n........#.\nS.......#G\n........#.\n.########.\n..........\n", cost: .Some(15), fewest: .Some(15), dijkstra: 51, astar: 39 },
+        TKnown { map: "S.#.....#.\n#.#.###.#.\n..#.#...#.\n.##.#.###.\n....#...#.\n.######.#.\n........#.\n.######.#.\n......#..G\n", cost: .Some(19), fewest: .Some(19), dijkstra: 44, astar: 23 },
+        // Mixed ground.
+        TKnown { map: ".###~#..#:.\n.S..#..::#.\n.%#:%%#~:..\n%~.%%...::.\n%%.%#::G##.\n.%#:%.:~:..\n", cost: .Some(16), fewest: .Some(9), dijkstra: 33, astar: 18 },
+        TKnown { map: "~.%..:.:%::\n.:.%::~:%:%\n%...:~:~:#.\nG:::::#...:\n...:%#.:#S.\n#:%#::%#::.\n%~##:##:.~.\n#:~~:#.%:#~\n", cost: .Some(24), fewest: .Some(12), dijkstra: 63, astar: 44 },
+        TKnown { map: "S#:###.###.\n%.:.#.~:...\n:#.%~%~##~#\n#.:..#....#\n~.###~.%.#:\n:.G#.#::#..\n...##%##::.\n", cost: .Some(14), fewest: .Some(9), dijkstra: 16, astar: 12 },
+    ]
+}
+
+/// The budget turns an endless or very wasteful search into a `step_budget_exceeded` failure.
+@budget(max_steps: 50000000)
+fn t_search(g: Grid, from: u64, to: u64, how: Algorithm) -> Search { find_route(g, from, to, how) }
+
+/// Start to goal, as the program does it.
+fn t_find(g: Grid, how: Algorithm) -> Search { t_search(g, g.start(), g.goal(), how) }
+
+fn t_found_cost(s: Search) -> Option<u64> {
+    let .Some(r) = s.route else { return .None }
+    .Some(r.cost)
+}
+
+/// The cheapest cost from the start to every square, read from the text alone: sweep over the map
+/// until nothing changes.
+fn t_slow_costs(text: str, from: u64) -> Vec<Option<u64>> {
+    let rows = text.lines()
+    let w = rows[0].len()
+    let size = rows.len() * w
+    let enter = [t_char_cost(rows[sq / w].byte(sq % w)) for sq in 0..size]
+    let costs: Vec<Option<u64>> = [(if sq == from { .Some(0) } else { .None }) for sq in 0..size]
+    let changed = true
+    while changed {
+        changed = false
+        for a in 0..size {
+            let .Some(before) = costs[a] else { continue }
+            for b in 0..size {
+                let beside = a / w == b / w && (a + 1 == b || b + 1 == a)
+                if !beside && a + w != b && b + w != a { continue }
+                let .Some(step) = enter[b] else { continue }
+                if costs[b] is .Some(old) && old <= before + step { continue }
+                costs[b] = .Some(before + step)
+                changed = true
+            }
+        }
+    }
+    costs
+}
+
+/// Checks a route against the map's text: right ends, one step at a time, no walls, right total.
+fn t_check_route(text: str, r: Route, from: u64, to: u64) needs { std.test.Asserts } {
+    let rows = text.lines()
+    let w = rows[0].len()
+    assert r.stops[0] == from
+    assert r.stops[r.stops.len() - 1] == to
+    let total = 0u64
+    for i in 1..r.stops.len() {
+        let a = r.stops[i - 1]
+        let b = r.stops[i]
+        let beside = a / w == b / w && (a + 1 == b || b + 1 == a)
+        assert beside || a + w == b || b + w == a
+        let step = t_char_cost(rows[b / w].byte(b % w))
+        assert step.is_some()
+        total += step ?? 0
+    }
+    assert total == r.cost
+}
+
+/// A large map made by arithmetic, so that every run and the Python model use the same one.
+fn t_big_map(height: u64, width: u64, seed: u64) -> str {
+    let x = seed
+    let out = ""
+    for sq in 0..height * width {
+        x = (x * 1103515245 + 12345) % 2147483648
+        let i = x / 65536 % 10
+        out.push(if sq == 0 { "S" } else if sq == height * width - 1 { "G" } else { "....::%~##"[i..i + 1] })
+        if sq % width == width - 1 { out.push("\n") }
+    }
+    out
+}
+
+// ---- Fixed maps ----
+
+test "AC16 Dijkstra finds the cheapest cost on fixed maps" {
+    for k in t_known() {
+        let g = t_grid(k.map)
+        let found = t_find(g, .Dijkstra)
+        assert t_found_cost(found) == k.cost
+        if found.route is .Some(r) { t_check_route(k.map, r, g.start(), g.goal()) }
+    }
+}
+
+test "AC16 A* finds the cheapest cost on fixed maps" {
+    for k in t_known() {
+        let g = t_grid(k.map)
+        let found = t_find(g, .AStar)
+        assert t_found_cost(found) == k.cost
+        if found.route is .Some(r) { t_check_route(k.map, r, g.start(), g.goal()) }
+    }
+}
+
+test "AC17 Dijkstra expands the right number of squares" {
+    for k in t_known() { assert t_find(t_grid(k.map), .Dijkstra).expanded == k.dijkstra }
+}
+
+test "AC17 A* expands the right number of squares" {
+    for k in t_known() { assert t_find(t_grid(k.map), .AStar).expanded == k.astar }
+}
+
+@budget(max_steps: 50000000)
+fn t_fewest(g: Grid) -> Option<u64> { fewest_steps(g) }
+
+test "C10 fewest_steps ignores the terrain" {
+    for k in t_known() { assert t_fewest(t_grid(k.map)) == k.fewest }
+}
+
+// ---- Special cases ----
+
+test "AC18 a route from a square to itself costs nothing" {
+    let g = t_grid("S~G\n")
+    for how in [Algorithm.Dijkstra, .AStar] {
+        for sq in 0..3u64 {
+            assert t_search(g, sq, sq, how) == Search { route: .Some(Route { cost: 0, stops: [sq] }), expanded: 1 }
+        }
+    }
+}
+
+test "AC18 walls and squares outside the map have no route" {
+    let g = t_grid("S#G\n...\n")
+    for how in [Algorithm.Dijkstra, .AStar] {
+        for (from, to) in [(0u64, 1u64), (1, 0), (1, 1), (0, 6), (6, 0), (6, 6), (18446744073709551615, 0)] {
+            assert t_search(g, from, to, how) == Search { route: .None, expanded: 0 }
+        }
+    }
+}
+
+test "AC18 an unreachable goal expands every square in reach" {
+    let g = t_grid("S.#G\n.%#.\n")
+    for how in [Algorithm.Dijkstra, .AStar] {
+        assert t_search(g, 0, 3, how) == Search { route: .None, expanded: 4 }
+        assert t_search(g, 7, 0, how) == Search { route: .None, expanded: 2 }
+    }
+}
+
+test "AC18 costs depend on the direction of travel" {
+    let g = t_grid("S~G\n")
+    for how in [Algorithm.Dijkstra, .AStar] {
+        assert t_found_cost(t_search(g, 0, 1, how)) == .Some(8)
+        assert t_found_cost(t_search(g, 1, 0, how)) == .Some(1)
+    }
+}
+
+// ---- The estimate ----
+
+test "C11 the estimate is rows apart plus columns apart, in every direction" {
+    let g = t_grid("S....\n.....\n.....\n....G\n")
+    assert g.estimate(0, 19) == 7
+    assert g.estimate(19, 0) == 7
+    assert g.estimate(4, 15) == 7
+    assert g.estimate(15, 4) == 7
+    assert g.estimate(7, 7) == 0
+    assert g.estimate(5, 9) == 4
+    assert g.estimate(4, 5) == 5
+}
+
+// ---- Random maps ----
+
+test "AC19 both algorithms agree with a slow model on 300 random maps" {
+    let random = std.tape.fresh(41)
+    for _ in 0..300u64 {
+        let height = 1 + random.pick(6)
+        let text = t_random_map(mut random, height, 2 + random.pick(6))
+        let g = t_grid(text)
+        let any = random.pick(g.width() * g.height())
+        let from = if g.terrain(any) == .Some(.Wall) { g.start() } else { any }
+        let slow = t_slow_costs(text, from)
+        for to in 0..slow.len() {
+            for how in [Algorithm.Dijkstra, .AStar] {
+                let found = t_search(g, from, to, how)
+                assert t_found_cost(found) == slow[to]
+                if found.route is .Some(r) { t_check_route(text, r, from, to) }
+            }
+            if slow[to] is .Some(cost) { assert g.estimate(from, to) <= cost }
+        }
+    }
+}
+
+test "AC19 a search of the map agrees with Dijkstra on its graph" {
+    let random = std.tape.fresh(42)
+    for _ in 0..60u64 {
+        let g = t_grid(t_random_map(mut random, 9, 11))
+        let costs = t_try_costs(g.to_graph(), g.start())?
+        assert t_found_cost(t_find(g, .Dijkstra)) == costs[g.goal()]
+        assert t_found_cost(t_find(g, .AStar)) == costs[g.goal()]
+    }
+}
+
+test "AC20 A* never expands more squares than Dijkstra" {
+    let random = std.tape.fresh(43)
+    let fewer = 0u64
+    for _ in 0..400u64 {
+        let height = 1 + random.pick(12)
+        let g = t_grid(t_random_map(mut random, height, 2 + random.pick(12)))
+        let dijkstra = t_find(g, .Dijkstra).expanded
+        let astar = t_find(g, .AStar).expanded
+        assert astar <= dijkstra
+        if astar < dijkstra { fewer += 1 }
+    }
+    // It should also be worth having.
+    assert fewer > 100
+}
+
+// ---- A large map ----
+
+@budget(max_steps: 500000000)
+fn t_big_search(how: Algorithm) -> str {
+    let .Ok(g) = try Grid.parse(t_big_map(120, 160, 2026)) else { return "bad map" }
+    let found = find_route(g, g.start(), g.goal(), how)
+    "${t_found_cost(found) ?? 0} ${found.expanded}"
+}
+
+test "AC20 Dijkstra on a map of 19200 squares" { assert t_big_search(.Dijkstra) == "377 15313" }
+test "AC20 A* on a map of 19200 squares" { assert t_big_search(.AStar) == "377 12127" }

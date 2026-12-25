@@ -1,0 +1,53 @@
+/// Part D, the prompt: AC16, with typed input and captured output.
+/// Needs: run_prompt. The command line has its own script, check_cli.sh.
+namespace tiny
+
+/// Types `input` at the prompt. Returns standard output and standard error.
+fn t_prompt(input: str) -> (str, str) fails { std.sys.IoError, std.Malformed, std.io.TooLong } {
+    provide { std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.feed_text(input)
+        run_prompt()?
+        (std.sys.Stdio.Capture.stdout_text()?, std.sys.Stdio.Capture.stderr_text()?)
+    }
+}
+
+test "AC16 the sample session" {
+    let (out, err) = t_prompt("let x = 20;\nfn double(n) { return n * 2; }\nprint double(x) + 2;\nprint y;\nprint 1 +;\nprint x;\nquit\n")?
+    assert out == "tiny> tiny> tiny> 42\ntiny> tiny> tiny> 20\ntiny> "
+    assert err == "runtime error at 1:7: unknown name 'y'\nsyntax error at 1:10: expected an expression, found ';'\n"
+}
+
+test "AC16 quit stops at once, with spaces around it or not" {
+    assert t_prompt("quit\nprint 1;\n")? == ("tiny> ", "")
+    assert t_prompt("  quit \r\nprint 1;\n")? == ("tiny> ", "")
+}
+
+test "AC16 end of input prints a new line and stops" {
+    assert t_prompt("")? == ("tiny> \n", "")
+    assert t_prompt("print 1;\n")? == ("tiny> 1\ntiny> \n", "")
+}
+
+test "AC16 a last line without a new line still runs" {
+    assert t_prompt("print 1;")? == ("tiny> 1\ntiny> \n", "")
+}
+
+test "AC16 blank lines and comments do nothing" {
+    assert t_prompt("\n  \n// hello\nquit\n")? == ("tiny> tiny> tiny> tiny> ", "")
+}
+
+test "AC16 every line starts at line 1" {
+    let (_, err) = t_prompt("print 1;\nprint 2;\n@\nquit\n")?
+    assert err == "syntax error at 1:1: unexpected character '@'\n"
+}
+
+test "AC16 quit is only special on a line of its own" {
+    let (out, err) = t_prompt("quit;\nlet quit = 5; print quit;\nquit\n")?
+    assert out == "tiny> tiny> 5\ntiny> "
+    assert err == "runtime error at 1:1: unknown name 'quit'\n"
+}
+
+test "AC16 output before an error stays" {
+    let (out, err) = t_prompt("print 1; print nil + 1;\nquit\n")?
+    assert out == "tiny> 1\ntiny> "
+    assert err == "runtime error at 1:20: cannot apply '+' to nil and int\n"
+}

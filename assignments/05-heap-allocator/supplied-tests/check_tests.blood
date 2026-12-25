@@ -1,0 +1,254 @@
+/// Part D: AC9 and AC10. Needs: Damage, Fault, Heap.from_raw, Heap.check.
+/// Uses helpers from block_tests.blood, alloc_tests.blood and free_tests.blood.
+namespace heap
+
+// ---- Helpers that build the bytes of a heap by hand, so a broken one is easy to make. ----
+
+fn t_put(mut bytes: Vec<u8>, at: u64, word: u64) { bytes.put_u64_le(at, word) }
+
+/// The bytes of a heap with these blocks, such as "48u 128f". Payloads are filled with 238.
+fn t_image(blocks: str) -> Vec<u8> {
+    let tags: Vec<u64> = []
+    let capacity = 16u64
+    for b in blocks.split(" ") {
+        let size = t_number(b[..b.len() - 1])
+        capacity += size
+        tags.push(if b.ends_with("u") { size + 1 } else { size })
+    }
+    let bytes: Vec<u8> = []
+    for _ in 0..capacity { bytes.push(238) }
+    t_put(mut bytes, 0, 1)
+    t_put(mut bytes, capacity - 8, 1)
+    let at = 8u64
+    for tag in tags {
+        let size = tag / 16 * 16
+        t_put(mut bytes, at, tag)
+        t_put(mut bytes, at + size - 8, tag)
+        at += size
+    }
+    bytes
+}
+
+/// The answer of the checker as text, such as "40 Size", or "sound".
+fn t_check(h: Heap) -> str {
+    let .Some(fault) = h.check() else { return "sound" }
+    let what = match fault.damage {
+        .Length => "Length"
+        .Fence => "Fence"
+        .Size => "Size"
+        .Footer => "Footer"
+        .Unmerged => "Unmerged"
+    }
+    "${fault.at} $what"
+}
+
+/// Overwrites the word at `at` in a sound heap and checks the result.
+fn t_damage(blocks: str, at: u64, word: u64) -> str {
+    let bytes = t_image(blocks)
+    t_put(mut bytes, at, word)
+    t_check(Heap.from_raw(move bytes, .First))
+}
+
+/// A fixed random number generator, so that every program sees the same "random" values.
+@overflow(wrap)
+fn t_next(mut state: u64, n: u64) -> u64 {
+    state = state * 6364136223846793005 + 1442695040888963407
+    (state >> 33) % n
+}
+
+/// Adds one value to a checksum.
+@overflow(wrap)
+fn t_mix(mut sum: u64, value: u64) { sum = sum * 31 + value }
+
+// ---- Sound heaps ----
+
+test "AC9 a sound heap has no fault" {
+    assert t_check(Heap.new(48, .First)?) == "sound"
+    assert t_check(Heap.new(4096, .First)?) == "sound"
+    for blocks in ["32u", "32f", "48u 128f 64u 256f", "48u 128u 64u 256u", "48f 128u 64f 256u"] {
+        assert t_check(Heap.from_raw(move t_image(blocks), .First)) == "sound"
+    }
+}
+
+test "AC9 a heap stays sound through every kind of merge" {
+    let h = Heap.new(512, .First)?
+    let addrs: Vec<u64> = []
+    for n in [24u64, 100, 40, 16, 70] { addrs.push(h.alloc(n)?) }
+    for i in [1u64, 3, 2, 0, 4] {
+        h.free(addrs[i])?
+        assert t_check(h) == "sound"
+    }
+}
+
+// ---- Broken heaps ----
+
+test "AC10 the length must be a valid capacity" {
+    for len in [0u64, 8, 16, 32, 40, 47, 56, 63] {
+        let bytes: Vec<u8> = []
+        for _ in 0..len { bytes.push(0) }
+        assert t_check(Heap.from_raw(move bytes, .First)) == "0 Length"
+    }
+}
+
+test "AC10 both fences must be whole" {
+    assert t_damage("48u 128f 64u 256f", 0, 0) == "0 Fence"
+    assert t_damage("48u 128f 64u 256f", 0, 17) == "0 Fence"
+    assert t_damage("48u 128f 64u 256f", 504, 0) == "504 Fence"
+    assert t_damage("48u 128f 64u 256f", 504, 33) == "504 Fence"
+}
+
+test "AC10 a size must be a multiple of 16 and at least 32" {
+    assert t_damage("48u 128f 64u 256f", 8, 0) == "8 Size"
+    assert t_damage("48u 128f 64u 256f", 8, 1) == "8 Size"
+    assert t_damage("48u 128f 64u 256f", 56, 16) == "56 Size"
+    assert t_damage("48u 128f 64u 256f", 56, 17) == "56 Size"
+    assert t_damage("48u 128f 64u 256f", 184, 40) == "184 Size"
+    assert t_damage("48u 128f 64u 256f", 184, 67) == "184 Size"
+}
+
+test "AC10 a block must end at or before the end fence" {
+    assert t_damage("48u 128f 64u 256f", 248, 272) == "248 Size"
+    assert t_damage("48u 128f 64u 256f", 8, 513) == "8 Size"
+    assert t_damage("48u 128f 64u 256f", 8, 18446744073709551600) == "8 Size"
+    assert t_damage("48u 128f 64u 256f", 184, 18446744073709551615) == "184 Size"
+    assert t_damage("48u 128f 64u 256f", 184, 18446744073709551600) == "184 Size"
+    assert t_damage("48u 128f 64u 256f", 184, 9223372036854775808) == "184 Size"
+}
+
+test "AC10 a footer must match its header" {
+    assert t_damage("48u 128f 64u 256f", 48, 48) == "48 Footer"
+    assert t_damage("48u 128f 64u 256f", 8, 48) == "48 Footer"
+    assert t_damage("48u 128f 64u 256f", 176, 0) == "176 Footer"
+    assert t_damage("48u 128f 64u 256f", 56, 64) == "112 Footer"
+    assert t_damage("48u 128f 64u 256f", 8, 497) == "496 Footer"
+}
+
+test "AC10 two free blocks in a row should have been merged" {
+    assert t_check(Heap.from_raw(move t_image("48f 128f 64u 256f"), .First)) == "56 Unmerged"
+    assert t_check(Heap.from_raw(move t_image("48u 128u 64f 256f"), .First)) == "248 Unmerged"
+    assert t_check(Heap.from_raw(move t_image("32u 32f 32f 32f"), .First)) == "72 Unmerged"
+}
+
+test "AC10 only the first fault is reported" {
+    let bytes = t_image("48f 128f 64u 256f")
+    t_put(mut bytes, 504, 0)
+    t_put(mut bytes, 184, 0)
+    assert t_check(Heap.from_raw(bytes.clone(), .First)) == "56 Unmerged"
+    t_put(mut bytes, 176, 5)
+    assert t_check(Heap.from_raw(bytes.clone(), .First)) == "176 Footer"
+    t_put(mut bytes, 48, 5)
+    assert t_check(Heap.from_raw(bytes.clone(), .First)) == "48 Footer"
+    t_put(mut bytes, 8, 5)
+    assert t_check(Heap.from_raw(bytes.clone(), .First)) == "8 Size"
+    t_put(mut bytes, 0, 5)
+    assert t_check(Heap.from_raw(move bytes, .First)) == "0 Fence"
+}
+
+test "AC10 one wrong bit in any tag is found" {
+    let blocks = "48u 128f 64u 256f"
+    let sound = t_image(blocks)
+    for at in [0u64, 8, 48, 56, 176, 184, 240, 248, 496, 504] {
+        let word = t_word(sound, at)
+        for bit in 0..64u64 { assert t_damage(blocks, at, word ^ (1u64 << bit)) != "sound" }
+    }
+}
+
+test "AC10 the checker never crashes or loops, whatever the bytes" {
+    let words: Vec<u64> = [0, 1, 16, 17, 32, 33, 48, 49, 64, 65, 128, 129, 496, 497, 512, 9223372036854775808, 18446744073709551600, 18446744073709551615]
+    let state = 1u64
+    let sum = 0u64
+    let first: Vec<str> = []
+    for i in 0..500u64 {
+        let bytes = t_image("48u 128f 64u 256f")
+        for _ in 0..1 + t_next(mut state, 4) {
+            let at = 8 * t_next(mut state, 64)
+            t_put(mut bytes, at, words[t_next(mut state, words.len())])
+        }
+        let got = t_check(Heap.from_raw(move bytes, .First))
+        for b in std.bytes.of_str(got) { t_mix(mut sum, b.to_u64()) }
+        if i < 12 { first.push(got) }
+    }
+    assert std.text.join(first, ", ") == "sound, sound, 248 Size, 240 Footer, sound, 368 Footer, sound, 504 Fence, 176 Footer, sound, 48 Footer, sound"
+    assert sum == 14927406624196792560
+}
+
+// ---- Everything the heap knows is in its bytes ----
+
+test "AC9 a heap built from a copy of the bytes carries on the same way" {
+    let h = Heap.new(512, .First)?
+    let a = h.alloc(24)?
+    let b = h.alloc(100)?
+    let _ = h.alloc(40)?
+    t_stamp(mut h, b, 77)?
+    h.free(a)?
+    let copy = Heap.from_raw(move h.raw().to_vec(), .First)
+    assert copy.map() == "|..|#######|###|..............."
+    assert t_stamped(copy, b, 77)?
+    assert t_alloc(mut copy, 60) == "256"
+    assert t_alloc(mut copy, 10) == "16"
+    assert t_free(mut copy, a) == "ok"
+    assert t_free(mut copy, a) == "freed"
+    assert t_free(mut copy, b) == "ok"
+    assert copy.map() == "|..........|###|####|.........."
+    assert h.map() == "|..|#######|###|..............."
+}
+
+// ---- Random requests ----
+
+/// What the test itself remembers about a live block: a slow, simple model of the heap.
+@derive(Copy)
+struct TLive { addr: u64, len: u64, value: u8 }
+
+/// Checks a heap against the test's own list of live blocks.
+fn t_agree(h: Heap, live: Vec<TLive>) needs { std.test.Asserts } fails { HeapError } {
+    assert t_check(h) == "sound"
+    let covered = 16u64
+    let used = 0u64
+    for b in h.blocks() {
+        assert b.at == covered - 8
+        covered += b.size
+        if b.used { used += 1 }
+    }
+    assert covered == h.raw().len()
+    assert used == live.len()
+    for x in live {
+        assert x.addr % 16 == 0
+        assert h.payload(x.addr)?.len() == x.len
+        assert t_stamped(h, x.addr, x.value)?
+        for y in live {
+            if y.addr > x.addr { assert x.addr + x.len + 16 <= y.addr }
+        }
+    }
+}
+
+test "AC9 random requests: no overlap, no lost bytes, no damage" (seed: u64, mut random: std.Tape) {
+    let h = Heap.new(1024, .First)?
+    let live: Vec<TLive> = []
+    for round in 0..60u64 {
+        if live.len() > 0 && random.pick(5) < 2 {
+            let gone = live.swap_remove(random.pick(live.len()))?
+            h.free(gone.addr)?
+        } else {
+            let request = 1 + random.pick(150)
+            let largest = 0u64
+            for b in h.blocks() { if !b.used { largest = std.num.max(largest, b.size) } }
+            let got = t_alloc(mut h, request)
+            assert (got == "full") == (block_size(request)? > largest)
+            if got == "full" { continue }
+            let addr = t_number(got)
+            let len = h.payload(addr)?.len()
+            assert len >= request && len < request + 32
+            let value = ((seed * 60 + round) % 251 + 1).to_u8()
+            t_stamp(mut h, addr, value)?
+            live.push(TLive { addr, len, value })
+        }
+        t_agree(h, live)?
+    }
+    while live.len() > 0 {
+        let gone = live.swap_remove(random.pick(live.len()))?
+        h.free(gone.addr)?
+        t_agree(h, live)?
+    }
+    assert h.blocks().len() == 1
+    assert h.blocks()[0] == Block { at: 8, size: 1008, used: false }
+}

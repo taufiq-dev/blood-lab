@@ -1,0 +1,102 @@
+/// Part D without the command line: AC21 to AC23. Files are kept in memory and output is captured.
+/// Needs: MapError.message, report, run_file. Uses helpers from grid_tests.blood.
+namespace routes
+
+/// What a run left behind: exit status, standard output and standard error.
+struct TRun { status: u64, out: str, err: str }
+
+@budget(max_steps: 50000000)
+fn t_run_file(path: str, algorithms: Vec<Algorithm>) -> u8
+    needs { std.sys.Fs, std.sys.Stdio }
+    fails { std.sys.IoError }
+{
+    run_file(path, algorithms)?
+}
+
+/// Writes `text` to `path` in memory, then runs the program's main function on it.
+fn t_run(path: str, text: str, algorithms: Vec<Algorithm>) -> TRun fails { std.sys.IoError, std.Malformed } {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        std.sys.write_text(path, text)?
+        let status = t_run_file(path, algorithms)?.to_u64()
+        TRun { status, out: std.sys.Stdio.Capture.stdout_text()?, err: std.sys.Stdio.Capture.stderr_text()? }
+    }
+}
+
+fn t_river() -> str { "S%..~~...G\n.##.~~.%..\n.#..~~.%..\n.#.%~~..:.\n....:..:..\n.%%.~~.#..\n" }
+
+// ---- report ----
+
+test "AC21 the river report for each algorithm" {
+    let drawing = "S%..~~***G\n*##.~~*%..\n*#..~~*%..\n*#.%~~*.:.\n*******:..\n.%%.~~.#..\n"
+    assert report(t_grid(t_river()), .Dijkstra) == "Dijkstra: cost 18, 17 steps, 48 squares expanded\n$drawing"
+    assert report(t_grid(t_river()), .AStar) == "A*: cost 18, 17 steps, 25 squares expanded\n$drawing"
+}
+
+test "AC21 the smallest report" {
+    assert report(t_grid("SG"), .AStar) == "A*: cost 1, 1 steps, 2 squares expanded\nSG\n"
+}
+
+test "AC21 a report without a route has no drawing" {
+    let g = t_grid("S..#G\n.%.##\n.....\n")
+    assert report(g, .Dijkstra) == "Dijkstra: no route, 11 squares expanded\n"
+    assert report(g, .AStar) == "A*: no route, 11 squares expanded\n"
+}
+
+// ---- run_file ----
+
+test "AC22 the river sample, both algorithms" {
+    let r = t_run("river.txt", t_river(), [.Dijkstra, .AStar])?
+    let drawing = "S%..~~***G\n*##.~~*%..\n*#..~~*%..\n*#.%~~*.:.\n*******:..\n.%%.~~.#..\n"
+    assert r.out == "Fewest steps: 9\n\nDijkstra: cost 18, 17 steps, 48 squares expanded\n$drawing\nA*: cost 18, 17 steps, 25 squares expanded\n$drawing"
+    assert r.err == ""
+    assert r.status == 0
+}
+
+test "AC22 one algorithm, and the order asked for" {
+    let one = t_run("small.txt", "S%G\n...\n", [.AStar])?
+    assert one.out == "Fewest steps: 2\n\nA*: cost 4, 4 steps, 5 squares expanded\nS%G\n***\n"
+    let two = t_run("small.txt", "S%G\n...\n", [.AStar, .Dijkstra])?
+    assert two.out == "Fewest steps: 2\n\nA*: cost 4, 4 steps, 5 squares expanded\nS%G\n***\n\nDijkstra: cost 4, 4 steps, 6 squares expanded\nS%G\n***\n"
+}
+
+test "AC22 no route exits with status 1" {
+    let r = t_run("island.txt", "S..#G\n.%.##\n.....\n", [.Dijkstra, .AStar])?
+    assert r.out == "Fewest steps: no route\n\nDijkstra: no route, 11 squares expanded\n\nA*: no route, 11 squares expanded\n"
+    assert r.err == ""
+    assert r.status == 1
+}
+
+test "AC23 a missing file" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        let status = t_run_file("nowhere.txt", [.AStar])?
+        assert status == 2
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+        assert std.sys.Stdio.Capture.stderr_text()? == "cannot read nowhere.txt\n"
+    }
+}
+
+test "AC23 a file that isn't text" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        std.sys.Fs.write("photo.png", b"\xff\xfeSG")?
+        let status = t_run_file("photo.png", [.AStar])?
+        assert status == 2
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+        assert std.sys.Stdio.Capture.stderr_text()? == "cannot read photo.png\n"
+    }
+}
+
+test "AC23 every kind of bad map has its message" {
+    for (text, message) in [
+        ("", "the map is empty"),
+        ("S..\n.?.\n..G\n", "line 2, column 2: unknown square"),
+        ("S..\n..S\n..G\n", "line 2, column 3: second start or goal"),
+        ("S..\n....\n..G\n", "line 2: not as wide as line 1"),
+        ("...\n..G\n", "the map has no start"),
+        ("S..\n...\n", "the map has no goal"),
+    ] {
+        let r = t_run("bad.txt", text, [.Dijkstra, .AStar])?
+        assert r.err == "bad.txt: $message\n"
+        assert r.out == ""
+        assert r.status == 2
+    }
+}

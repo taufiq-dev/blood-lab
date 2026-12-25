@@ -1,0 +1,301 @@
+/// Part D: AC14 to AC16. Uses helpers from every earlier test file.
+/// Needs: Db.delete and Db.check.
+namespace pagedb
+
+/// "ok", or the failure as text.
+fn t_check(path: str) -> str needs { std.sys.Fs } {
+    try {
+        let db = Db.open(path, 8)?
+        defer db.abandon()
+        db.check()?
+        "ok"
+    } catch {
+        std.sys.IoError { kind, .. } => t_io(kind)
+        e => "$e"
+    }
+}
+
+/// The value as "=v", "none", or the failure as text.
+fn t_get(mut db: Db, key: u64) -> str needs { std.sys.Fs } {
+    try { if db.get(key)? is .Some(v) { "=$v" } else { "none" } } catch {
+        std.sys.IoError { kind, .. } => t_io(kind)
+        e => "$e"
+    }
+}
+
+/// Makes a closed file "a.pdb" holding the keys 1 to n.
+fn t_tree(limits: Limits, order: t_Order, n: u64) needs { std.sys.Fs } fails { DbError, std.sys.IoError } {
+    let db = Db.create("a.pdb", limits, 8)?
+    {
+        errdefer db.abandon()
+        t_fill(mut db, order, n)?
+    }
+    db.close()?
+}
+
+// ---- Delete ----
+
+test "AC14 delete removes one key and says whether it was there" {
+    provide { std.sys.MemFs } {
+        let db = Db.create("a.pdb", Limits {}, 4)?
+        defer db.abandon()
+        assert !db.delete(5)?
+        t_fill(mut db, .Up, 9)?
+        assert db.delete(5)?
+        assert !db.delete(5)?
+        assert !db.delete(10)?
+        assert db.get(5)? == .None
+        assert t_text(db.scan(3, 7)?) == "3=v3 4=v4 6=v6 7=v7"
+        assert db.shape()? == Shape { keys: 8, height: 1, pages: 2 }
+        assert db.put(5, "back")?
+        assert t_text(db.scan(4, 6)?) == "4=v4 5=back 6=v6"
+    }
+}
+
+test "AC14 the tree keeps its pages when keys go" {
+    provide { std.sys.MemFs } {
+        let db = Db.create("a.pdb", Limits { leaf_max: 3, inner_max: 4 }, 4)?
+        defer db.abandon()
+        t_fill(mut db, .Up, 1000)?
+        for key in 1..=1000u64 { if key % 10 != 0 { assert db.delete(key)? } }
+        assert db.shape()? == Shape { keys: 100, height: 7, pages: 752 }
+        for key in 1..=1000u64 { assert db.get(key)?.is_some() == (key % 10 == 0) }
+        assert t_text(db.scan(95, 131)?) == "100=v100 110=v110 120=v120 130=v130"
+        db.check()?
+        for key in 1..=100u64 { assert db.delete(key * 10)? }
+        assert db.scan(0, u64.MAX)?.is_empty()
+        assert db.shape()? == Shape { keys: 0, height: 7, pages: 752 }
+        db.check()?
+    }
+}
+
+test "AC14 emptied leaves are filled again" {
+    provide { std.sys.MemFs } {
+        let db = Db.create("a.pdb", Limits { leaf_max: 4, inner_max: 4 }, 4)?
+        defer db.abandon()
+        t_fill(mut db, .Up, 500)?
+        let before = db.shape()?
+        for key in 1..=500u64 { assert db.delete(key)? }
+        t_fill(mut db, .Down, 500)?
+        assert db.shape()? == before
+        db.check()?
+    }
+}
+
+test "AC14 deleting a missing key changes no page" {
+    provide { std.sys.MemFs } {
+        let db = Db.create("a.pdb", Limits { leaf_max: 4, inner_max: 4 }, 8)?
+        defer db.abandon()
+        for key in 1..=50u64 { let _ = db.put(key * 2, "v")? }
+        db.flush()?
+        let writes = db.pool_stats().writes
+        for key in 0..60u64 { assert !db.delete(key * 2 + 1)? }
+        db.flush()?
+        assert db.pool_stats().writes == writes
+    }
+}
+
+test "AC14 random work with deletes and reopening matches a sorted list" (seed: u64) {
+    let t = std.tape.fresh(seed)
+    let limits = Limits { leaf_max: 2 + t.pick(5), inner_max: 3 + t.pick(4) }
+    let m = t_Model { all: [] }
+    provide { std.sys.MemFs } {
+        let first = Db.create("a.pdb", limits, 4)?
+        first.close()?
+        for round in 0..8u64 {
+            let db = Db.open("a.pdb", 4 + t.pick(5))?
+            {
+                errdefer db.abandon()
+                t_work(mut db, mut m, mut t)?
+                db.check()?
+                let deletes = if round % 2 == 0 { 60u64 } else { 200u64 }
+                for _ in 0..deletes {
+                    let key = t.pick(400)
+                    let had = m.get(key).is_some()
+                    if had { m.all = [e.clone() for e in m.all if e.key != key] }
+                    assert db.delete(key)? == had
+                }
+                assert db.scan(0, u64.MAX)? == m.all
+                db.check()?
+            }
+            db.close()?
+        }
+    }
+}
+
+// ---- The rule checker ----
+
+test "AC15 check accepts every tree that put builds" {
+    for o in [t_Order.Up, .Down, .Scatter, .EvensThenOdds] {
+        for n in [0u64, 1, 2, 3, 7, 40, 700] {
+            provide { std.sys.MemFs } {
+                t_tree(Limits { leaf_max: 2, inner_max: 3 }, o, n)?
+                assert t_check("a.pdb") == "ok"
+                std.sys.Fs.remove("a.pdb")?
+                t_tree(Limits { leaf_max: 5, inner_max: 6 }, o, n)?
+                assert t_check("a.pdb") == "ok"
+            }
+        }
+    }
+}
+
+test "AC15 a page of zeros or of 255s is found and named" {
+    provide { std.sys.MemFs } {
+        t_tree(Limits { leaf_max: 3, inner_max: 3 }, .Scatter, 30)?
+        let good = std.sys.Fs.read("a.pdb")?
+        let pages = good.len() / 4096
+        for page in 1..pages {
+            for fill in [0u8, 255] {
+                std.sys.Fs.write("a.pdb", good)?
+                let bad = [fill for _ in 0..4096u64]
+                t_patch("a.pdb", page * 4096, bad)?
+                let want = "DbError.BadPage { page: $page }"
+                assert t_check("a.pdb") == want
+                let db = Db.open("a.pdb", 8)?
+                defer db.abandon()
+                let failed = 0u64
+                for i in 1..=30u64 {
+                    let key = t_Order.Scatter.key(i, 30)
+                    let got = t_get(mut db, key)
+                    assert got == "=v$key" || got == want
+                    if got == want { failed += 1 }
+                }
+                assert failed > 0
+            }
+        }
+    }
+}
+
+test "AC15 any two pages that change places are noticed" {
+    provide { std.sys.MemFs } {
+        t_tree(Limits { leaf_max: 3, inner_max: 3 }, .Up, 24)?
+        let good = std.sys.Fs.read("a.pdb")?
+        let pages = good.len() / 4096
+        assert pages > 12
+        for a in 1..pages {
+            for b in a + 1..pages {
+                let bad = good.clone()
+                for i in 0..4096u64 {
+                    bad[a * 4096 + i] = good[b * 4096 + i]
+                    bad[b * 4096 + i] = good[a * 4096 + i]
+                }
+                std.sys.Fs.write("a.pdb", bad)?
+                assert t_check("a.pdb").starts_with("DbError.BadPage")
+            }
+        }
+        std.sys.Fs.write("a.pdb", good)?
+        assert t_check("a.pdb") == "ok"
+    }
+}
+
+/// Two trees grown in the same order get the same page numbers, so they differ only in their keys.
+/// One leaf may be swapped freely: the last one has no upper limit, and the first one no lower.
+test "AC15 keys outside the range of their page are noticed" {
+    provide { std.sys.MemFs } {
+        let trees: Vec<Vec<u8>> = []
+        for shift in [0u64, 1000] {
+            let db = Db.create("a.pdb", Limits { leaf_max: 3, inner_max: 3 }, 8)?
+            {
+                errdefer db.abandon()
+                for key in 1..=24u64 { let _ = db.put(shift + key, "v")? }
+            }
+            db.close()?
+            trees.push(std.sys.Fs.read("a.pdb")?)
+            std.sys.Fs.remove("a.pdb")?
+        }
+        assert trees[0].len() == trees[1].len()
+        let pages = trees[0].len() / 4096
+        for first in 0..2u64 {
+            let noticed = 0u64
+            for page in 1..pages {
+                std.sys.Fs.write("a.pdb", trees[first])?
+                t_patch("a.pdb", page * 4096, trees[1 - first].view_of()[page * 4096..page * 4096 + 4096])?
+                if t_check("a.pdb").starts_with("DbError.BadPage") { noticed += 1 }
+            }
+            assert noticed == pages - 2
+        }
+    }
+}
+
+/// Page 1 is the leftmost leaf in both trees, with the same three entries. Only one of them has
+/// a leaf after it.
+test "AC15 a broken chain of leaves is noticed" {
+    provide { std.sys.MemFs } {
+        let limits = Limits { leaf_max: 4, inner_max: 4 }
+        t_tree(limits, .Up, 3)?
+        let small = std.sys.Fs.read("a.pdb")?
+        std.sys.Fs.remove("a.pdb")?
+        t_tree(limits, .Up, 5)?
+        assert t_check("a.pdb") == "ok"
+        t_patch("a.pdb", 4096, small.view_of()[4096..8192])?
+        assert t_check("a.pdb").starts_with("DbError.BadPage")
+    }
+}
+
+test "AC15 nodes over the limits are noticed" {
+    provide { std.sys.MemFs } {
+        t_tree(Limits { leaf_max: 6, inner_max: 6 }, .Up, 60)?
+        let good = std.sys.Fs.read("a.pdb")?
+        t_patch("a.pdb", 32, [2])?
+        assert t_check("a.pdb").starts_with("DbError.BadPage")
+        std.sys.Fs.write("a.pdb", good)?
+        t_patch("a.pdb", 36, [3])?
+        assert t_check("a.pdb").starts_with("DbError.BadPage")
+    }
+}
+
+test "AC15 a page outside the tree is noticed" {
+    provide { std.sys.MemFs } {
+        t_tree(Limits { leaf_max: 3, inner_max: 3 }, .Up, 24)?
+        let p = Pager.open("a.pdb")?
+        {
+            errdefer p.abandon()
+            let _ = p.allocate()?
+        }
+        p.close()?
+        assert t_check("a.pdb").starts_with("DbError.BadPage")
+    }
+}
+
+test "AC15 a header that names the wrong root is noticed" {
+    provide { std.sys.MemFs } {
+        t_tree(Limits { leaf_max: 3, inner_max: 3 }, .Up, 24)?
+        let p = Pager.open("a.pdb")?
+        let root = p.root()
+        let pages = p.page_count()
+        p.abandon()
+        for page in 1..pages {
+            t_patch("a.pdb", 24, [page.to_u8()])?
+            if page == root { assert t_check("a.pdb") == "ok" } else {
+                assert t_check("a.pdb").starts_with("DbError.BadPage")
+            }
+        }
+    }
+}
+
+// ---- Losing the program ----
+
+test "AC16 a flushed tree is whole after the program is lost" (seed: u64) {
+    let t = std.tape.fresh(seed)
+    let m = t_Model { all: [] }
+    provide { std.sys.MemFs } {
+        let first = Db.create("a.pdb", Limits { leaf_max: 3, inner_max: 3 }, 4)?
+        first.close()?
+        for _ in 0..5u64 {
+            let db = Db.open("a.pdb", 4)?
+            {
+                errdefer db.abandon()
+                t_work(mut db, mut m, mut t)?
+                let key = t.pick(400)
+                m.all = [e.clone() for e in m.all if e.key != key]
+                let _ = db.delete(key)?
+                db.flush()?
+            }
+            db.abandon()
+            assert t_check("a.pdb") == "ok"
+        }
+        let db = Db.open("a.pdb", 4)?
+        defer db.abandon()
+        assert db.scan(0, u64.MAX)? == m.all
+    }
+}

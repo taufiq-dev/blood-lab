@@ -1,0 +1,201 @@
+/// Part B, Dijkstra's algorithm: AC7 to AC11.
+/// Needs: all of Part B. Uses helpers from hops_tests.blood.
+namespace routes
+
+// ---- Helpers ----
+
+/// The budgets turn an endless loop into a `step_budget_exceeded` failure.
+@budget(max_steps: 50000000)
+fn t_try_costs(g: Graph, start: u64) -> Vec<Option<u64>> fails { GraphError } { g.costs(start)? }
+
+fn t_costs(g: Graph, start: u64) -> str {
+    try { t_list(t_try_costs(g, start)?) } catch { e => t_error(e) }
+}
+
+@budget(max_steps: 50000000)
+fn t_try_route(g: Graph, from: u64, to: u64) -> Option<Route> fails { GraphError } { g.route(from, to)? }
+
+/// "9: 0 3 1 2" for a route: its cost, then its stops.
+fn t_route(g: Graph, from: u64, to: u64) -> str {
+    try {
+        match t_try_route(g, from, to)? {
+            .Some(r) => "${r.cost}: ${std.text.join(["$s" for s in r.stops], " ")}"
+            .None => "none"
+        }
+    } catch { e => t_error(e) }
+}
+
+/// Bellman-Ford: relax every edge until nothing changes. Also says whether some node can be
+/// reached, but only at a cost that doesn't fit in a `u64`.
+fn t_bellman_ford(nodes: u64, edges: Vec<(u64, u64, u64)>, start: u64) -> (Vec<Option<u64>>, bool) {
+    let costs: Vec<Option<u64>> = [(if n == start { .Some(0) } else { .None }) for n in 0..nodes]
+    let changed = true
+    while changed {
+        changed = false
+        for (from, to, cost) in edges {
+            let .Some(before) = costs[from] else { continue }
+            if before > 18446744073709551615 - cost { continue }
+            if costs[to] is .Some(old) && old <= before + cost { continue }
+            costs[to] = .Some(before + cost)
+            changed = true
+        }
+    }
+    let too_large = false
+    let hops = t_slow_hops(nodes, edges, start)
+    for n in 0..nodes { if hops[n].is_some() && costs[n].is_none() { too_large = true } }
+    (costs, too_large)
+}
+
+/// Adds up a list of stops, using the cheapest edge between each pair. `.None` if a pair has none.
+fn t_add_up(edges: Vec<(u64, u64, u64)>, stops: Vec<u64>) -> Option<u64> {
+    let total = 0u64
+    for i in 1..stops.len() {
+        let best: Option<u64> = .None
+        for (from, to, cost) in edges {
+            if from != stops[i - 1] || to != stops[i] { continue }
+            best = .Some(std.num.min(cost, best ?? cost))
+        }
+        total += best?
+    }
+    .Some(total)
+}
+
+/// Compares `costs` and every `route` from every start with Bellman-Ford.
+fn t_compare(nodes: u64, edges: Vec<(u64, u64, u64)>) needs { std.test.Asserts } fails { GraphError } {
+    let g = t_graph(nodes, edges)?
+    for start in 0..nodes {
+        let (want, too_large) = t_bellman_ford(nodes, edges, start)
+        let hops = t_slow_hops(nodes, edges, start)
+        assert t_costs(g, start) == if too_large { "cost too large" } else { t_list(want) }
+        for goal in 0..nodes {
+            if want[goal] is .Some(cost) {
+                let .Some(r) = t_try_route(g, start, goal)? else { assert false; return }
+                assert r.cost == cost
+                assert r.stops[0] == start
+                assert r.stops[r.stops.len() - 1] == goal
+                assert t_add_up(edges, r.stops) == .Some(cost)
+            } else {
+                assert t_route(g, start, goal) == if hops[goal].is_some() { "cost too large" } else { "none" }
+            }
+        }
+    }
+}
+
+// ---- Examples ----
+
+test "AC7 a five-node example" {
+    let g = t_graph(5, [(0, 1, 10), (0, 3, 5), (1, 2, 1), (1, 3, 2), (2, 4, 4), (3, 1, 3), (3, 2, 9), (3, 4, 2), (4, 0, 7), (4, 2, 6)])?
+    assert t_costs(g, 0) == "0 8 9 5 7"
+    assert t_route(g, 0, 2) == "9: 0 3 1 2"
+    assert t_route(g, 0, 4) == "7: 0 3 4"
+    assert t_route(g, 2, 0) == "11: 2 4 0"
+}
+
+test "AC7 the first route found isn't always the cheapest" {
+    let g = t_graph(4, [(0, 3, 9), (0, 1, 1), (1, 3, 7), (1, 2, 1), (2, 3, 1)])?
+    assert t_costs(g, 0) == "0 1 2 3"
+    assert t_route(g, 0, 3) == "3: 0 1 2 3"
+}
+
+test "AC7 the cheaper of two parallel edges counts" {
+    let g = t_graph(2, [(0, 1, 5), (0, 1, 2), (0, 1, 8)])?
+    assert t_route(g, 0, 1) == "2: 0 1"
+}
+
+test "AC8 a route from a node to itself costs nothing" {
+    let g = t_graph(3, [(0, 0, 5), (0, 1, 1), (1, 0, 0)])?
+    assert t_route(g, 0, 0) == "0: 0"
+    assert t_route(g, 2, 2) == "0: 2"
+    assert t_costs(g, 2) == "- - 0"
+}
+
+test "AC8 no way through gives None" {
+    let g = t_graph(4, [(0, 1, 1), (2, 3, 1), (2, 0, 1)])?
+    assert t_costs(g, 0) == "0 1 - -"
+    assert t_route(g, 0, 2) == "none"
+    assert t_route(g, 1, 0) == "none"
+}
+
+test "AC8 a missing start or goal fails" {
+    let g = t_graph(2, [(0, 1, 1)])?
+    assert t_costs(g, 2) == "no such node"
+    assert t_route(g, 2, 0) == "no such node"
+    assert t_route(g, 0, 2) == "no such node"
+    assert t_route(g, 7, 7) == "no such node"
+}
+
+test "AC9 edges that cost nothing, even in a circle" {
+    let g = t_graph(5, [(0, 1, 0), (1, 2, 0), (2, 0, 0), (2, 1, 0), (2, 3, 4), (1, 3, 4), (3, 3, 0)])?
+    assert t_costs(g, 0) == "0 0 0 4 -"
+    assert t_route(g, 0, 2) == "0: 0 1 2"
+    let three = t_route(g, 0, 3)
+    assert three == "4: 0 1 3" || three == "4: 0 1 2 3"
+}
+
+// ---- Costs that don't fit ----
+
+test "AC10 the largest cost that fits is allowed" {
+    let g = t_graph(3, [(0, 1, 18446744073709551615), (1, 2, 0)])?
+    assert t_costs(g, 0) == "0 18446744073709551615 18446744073709551615"
+    assert t_route(g, 0, 2) == "18446744073709551615: 0 1 2"
+}
+
+test "AC10 a cost that is one too large fails" {
+    let g = t_graph(4, [(0, 1, 18446744073709551615), (1, 2, 1)])?
+    assert t_costs(g, 0) == "cost too large"
+    assert t_route(g, 0, 2) == "cost too large"
+    assert t_route(g, 0, 1) == "18446744073709551615: 0 1"
+    assert t_route(g, 0, 3) == "none"
+    assert t_costs(g, 1) == "- 0 1 -"
+}
+
+test "AC10 a sum that is too large never beats one that fits" {
+    // Through 1 the cost is too large, and it is found first. Through 3 it fits exactly.
+    let g = t_graph(4, [(0, 1, 18446744073709551614), (1, 2, 5), (0, 3, 18446744073709551615), (3, 2, 0)])?
+    assert t_costs(g, 0) == "0 18446744073709551614 18446744073709551615 18446744073709551615"
+    assert t_route(g, 0, 2) == "18446744073709551615: 0 3 2"
+}
+
+// ---- Against Bellman-Ford ----
+
+test "AC11 200 small random graphs agree with Bellman-Ford" {
+    let random = std.tape.fresh(21)
+    for i in 0..200u64 {
+        let nodes = 1 + random.pick(9)
+        t_compare(nodes, t_random_edges(mut random, nodes, i % 30, 12))?
+    }
+}
+
+test "AC11 random graphs with many equal and zero costs agree with Bellman-Ford" {
+    let random = std.tape.fresh(22)
+    for _ in 0..60u64 { t_compare(8, t_random_edges(mut random, 8, 24, 3))? }
+}
+
+test "AC11 random graphs with huge costs agree with Bellman-Ford" {
+    let random = std.tape.fresh(23)
+    for _ in 0..100u64 { t_compare(7, t_random_edges(mut random, 7, 14, 9000000000000000000))? }
+}
+
+test "AC11 larger random graphs agree with Bellman-Ford" {
+    let random = std.tape.fresh(24)
+    for _ in 0..4u64 {
+        let edges = t_random_edges(mut random, 150, 600, 1000)
+        assert t_costs(t_graph(150, edges)?, 0) == t_list(t_bellman_ford(150, edges, 0).0)
+    }
+}
+
+// ---- Work done ----
+
+/// A chain through every node, with a dearer shortcut from each node to one further on.
+@budget(max_steps: 1000000000)
+fn t_long_chain(nodes: u64) -> u64 {
+    let g = Graph.new(nodes)
+    for n in 1..nodes {
+        g.add_edge(n - 1, n, 1) ?? ()
+        g.add_edge(n - 1, std.num.min(n + 50, nodes - 1), 60) ?? ()
+    }
+    let costs = g.costs(0) ?? []
+    costs[nodes - 1] ?? 0
+}
+
+test "AC11 a graph of 20000 nodes doesn't need n squared work" { assert t_long_chain(20000) == 19999 }

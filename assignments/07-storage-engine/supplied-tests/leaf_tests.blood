@@ -1,0 +1,200 @@
+/// Part C while the whole tree is one leaf: AC9. Uses helpers from pager_tests.blood.
+/// Needs: Entry, Shape and Db.create, open, put, get, scan, shape, flush, close and abandon.
+namespace pagedb
+
+/// "ok", or the failure as text.
+fn t_db_open(path: str) -> str needs { std.sys.Fs } {
+    try {
+        let db = Db.open(path, 8)?
+        db.abandon()
+        "ok"
+    } catch {
+        std.sys.IoError { kind, .. } => t_io(kind)
+        e => "$e"
+    }
+}
+
+/// "new", "old", or the failure as text.
+fn t_put(mut db: Db, key: u64, value: str) -> str needs { std.sys.Fs } {
+    try { if db.put(key, value)? { "new" } else { "old" } } catch {
+        std.sys.IoError { kind, .. } => t_io(kind)
+        e => "$e"
+    }
+}
+
+/// Entries as text, such as "3=c 5=e".
+fn t_text(entries: Vec<Entry>) -> str {
+    let out = ""
+    for e in entries {
+        if !out.is_empty() { out.push(" ") }
+        out.push("${e.key}=${e.value}")
+    }
+    out
+}
+
+fn t_repeat(part: str, count: u64) -> str {
+    let out = ""
+    for _ in 0..count { out.push(part) }
+    out
+}
+
+test "constants for values" { assert MAX_VALUE == 55 }
+
+test "AC9 an empty database" {
+    provide { std.sys.MemFs } {
+        let db = Db.create("a.pdb", Limits {}, 8)?
+        defer db.abandon()
+        assert db.get(0)? == .None
+        assert db.get(5)? == .None
+        assert db.scan(0, u64.MAX)?.is_empty()
+        assert db.shape()? == Shape { keys: 0, height: 1, pages: 2 }
+    }
+}
+
+test "AC9 put and get in any order" {
+    provide { std.sys.MemFs } {
+        let db = Db.create("a.pdb", Limits {}, 8)?
+        defer db.abandon()
+        for key in [50u64, 10, 30, 0, 20, 40, u64.MAX] { assert db.put(key, "v$key")? }
+        for key in [50u64, 10, 30, 0, 20, 40, u64.MAX] { assert db.get(key)? == .Some("v$key") }
+        for key in [1u64, 9, 11, 49, 51, 18446744073709551614] { assert db.get(key)? == .None }
+        assert db.shape()? == Shape { keys: 7, height: 1, pages: 2 }
+    }
+}
+
+test "AC9 put replaces an old value and says so" {
+    provide { std.sys.MemFs } {
+        let db = Db.create("a.pdb", Limits { leaf_max: 3, inner_max: 3 }, 8)?
+        defer db.abandon()
+        for key in 1..=3u64 { assert t_put(mut db, key, "first") == "new" }
+        assert t_put(mut db, 2, "a longer second value") == "old"
+        assert t_put(mut db, 3, "") == "old"
+        assert t_text(db.scan(0, 9)?) == "1=first 2=a longer second value 3="
+        assert t_put(mut db, 2, "x") == "old"
+        assert db.get(2)? == .Some("x")
+        assert db.shape()? == Shape { keys: 3, height: 1, pages: 2 }
+    }
+}
+
+test "AC9 scan includes both ends" {
+    provide { std.sys.MemFs } {
+        let db = Db.create("a.pdb", Limits {}, 8)?
+        defer db.abandon()
+        for key in [9u64, 3, 7, 5, u64.MAX] { let _ = db.put(key, "v")? }
+        assert t_text(db.scan(0, u64.MAX)?) == "3=v 5=v 7=v 9=v 18446744073709551615=v"
+        assert t_text(db.scan(3, 7)?) == "3=v 5=v 7=v"
+        assert t_text(db.scan(4, 8)?) == "5=v 7=v"
+        assert t_text(db.scan(5, 5)?) == "5=v"
+        assert t_text(db.scan(6, 6)?) == ""
+        assert t_text(db.scan(7, 3)?) == ""
+        assert t_text(db.scan(10, u64.MAX)?) == "18446744073709551615=v"
+        assert t_text(db.scan(u64.MAX, u64.MAX)?) == "18446744073709551615=v"
+    }
+}
+
+test "AC9 values hold up to 55 bytes, not characters" {
+    provide { std.sys.MemFs } {
+        let db = Db.create("a.pdb", Limits {}, 8)?
+        defer db.abandon()
+        let longest = t_repeat("x", 55)
+        let accents = t_repeat("\u{e9}", 27)
+        assert t_put(mut db, 1, longest) == "new"
+        assert t_put(mut db, 2, accents) == "new"
+        assert t_put(mut db, 3, t_repeat("x", 56)) == "DbError.ValueTooLong { len: 56 }"
+        assert t_put(mut db, 1, t_repeat("\u{e9}", 28)) == "DbError.ValueTooLong { len: 56 }"
+        assert t_put(mut db, 1, t_repeat("x", 300)) == "DbError.ValueTooLong { len: 300 }"
+        assert db.get(1)? == .Some(longest)
+        assert db.get(2)? == .Some(accents)
+        assert db.get(3)? == .None
+        assert db.shape()?.keys == 2
+    }
+}
+
+test "AC9 a full leaf of the longest values" {
+    provide { std.sys.MemFs } {
+        let db = Db.create("a.pdb", Limits {}, 4)?
+        {
+            errdefer db.abandon()
+            for i in 0..63u64 { assert db.put(i * 10, "${100 + i}${t_repeat("z", 52)}")? }
+            assert db.shape()? == Shape { keys: 63, height: 1, pages: 2 }
+        }
+        db.close()?
+        let again = Db.open("a.pdb", 4)?
+        defer again.abandon()
+        for i in 0..63u64 { assert again.get(i * 10)? == .Some("${100 + i}${t_repeat("z", 52)}") }
+    }
+}
+
+test "AC9 entries survive close and open" {
+    provide { std.sys.MemFs } {
+        let db = Db.create("a.pdb", Limits { leaf_max: 20, inner_max: 3 }, 4)?
+        {
+            errdefer db.abandon()
+            for key in [5u64, 1, 4, 2, 3] { let _ = db.put(key, "v$key")? }
+        }
+        db.close()?
+        let again = Db.open("a.pdb", 4)?
+        {
+            errdefer again.abandon()
+            assert t_text(again.scan(0, 9)?) == "1=v1 2=v2 3=v3 4=v4 5=v5"
+            assert !again.put(3, "new")?
+        }
+        again.close()?
+        let third = Db.open("a.pdb", 4)?
+        defer third.abandon()
+        assert t_text(third.scan(0, 9)?) == "1=v1 2=v2 3=new 4=v4 5=v5"
+    }
+}
+
+test "C1 create leaves a complete empty database in the file" {
+    provide { std.sys.MemFs } {
+        let db = Db.create("a.pdb", Limits {}, 4)?
+        db.abandon()
+        let again = Db.open("a.pdb", 4)?
+        defer again.abandon()
+        assert again.shape()? == Shape { keys: 0, height: 1, pages: 2 }
+    }
+}
+
+test "C2 open refuses a file without a tree" {
+    provide { std.sys.MemFs } {
+        t_file("a.pdb", 3)?
+        assert t_db_open("a.pdb") == "DbError.BadHeader"
+        assert t_db_open("b.pdb") == "io not found"
+        std.sys.Fs.write("c.pdb", [104, 105])?
+        assert t_db_open("c.pdb") == "DbError.Truncated"
+    }
+}
+
+test "C8 flush saves everything so far" {
+    provide { std.sys.MemFs } {
+        let db = Db.create("a.pdb", Limits {}, 4)?
+        {
+            errdefer db.abandon()
+            for key in 1..=9u64 { let _ = db.put(key, "v")? }
+            db.flush()?
+        }
+        db.abandon()
+        let again = Db.open("a.pdb", 4)?
+        defer again.abandon()
+        assert again.shape()?.keys == 9
+    }
+}
+
+test "AC9 the same on a real disk" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let path = dir.join("a.pdb")?
+        let db = Db.create(path, Limits {}, 4)?
+        {
+            errdefer db.abandon()
+            for key in 1..=40u64 { let _ = db.put(key, "v$key")? }
+        }
+        db.close()?
+        let again = Db.open(path, 4)?
+        defer again.abandon()
+        for key in 1..=40u64 { assert again.get(key)? == .Some("v$key") }
+        assert again.shape()? == Shape { keys: 40, height: 1, pages: 2 }
+    }
+}

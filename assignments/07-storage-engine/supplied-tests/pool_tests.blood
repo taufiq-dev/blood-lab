@@ -1,0 +1,391 @@
+/// Part B: AC5 to AC8. Uses helpers from pager_tests.blood.
+/// Needs: PoolStats and every Pin and Pool function.
+namespace pagedb
+
+/// A pool on a new file "a.pdb" with `pages` pages. Page n holds `t_page(n)`.
+fn t_pool(frames: u64, pages: u64) -> Pool needs { std.sys.Fs } fails { DbError, std.sys.IoError } {
+    t_file("a.pdb", pages)?
+    Pool.new(Pager.open("a.pdb")?, frames)
+}
+
+/// Fetches and unpins one page. "ok", or the failure as text.
+fn t_touch(mut pool: Pool, page: u64) -> str needs { std.sys.Fs } {
+    try {
+        let pin = pool.fetch(page)?
+        pool.unpin(move pin)
+        "ok"
+    } catch {
+        std.sys.IoError { kind, .. } => t_io(kind)
+        e => "$e"
+    }
+}
+
+fn t_allocate(mut pool: Pool) -> str needs { std.sys.Fs } {
+    try {
+        let pin = pool.allocate()?
+        pool.unpin(move pin)
+        "ok"
+    } catch {
+        std.sys.IoError { kind, .. } => t_io(kind)
+        e => "$e"
+    }
+}
+
+/// Fetches a page and gives it the contents `t_page(mark)`.
+fn t_change(mut pool: Pool, page: u64, mark: u64) needs { std.sys.Fs } fails { DbError, std.sys.IoError } {
+    let pin = pool.fetch(page)?
+    let _ = std.slice.copy_bytes(mut pool.bytes_mut(pin), t_page(mark))
+    pool.unpin(move pin)
+}
+
+/// Changes one byte of a pinned page.
+fn t_poke(mut pool: Pool, pin: Pin, at: u64, value: u8) {
+    let page = pool.bytes_mut(pin)
+    page[at] = value
+}
+
+/// Whether the page holds `t_page(mark)`, read through the pool.
+fn t_holds(mut pool: Pool, page: u64, mark: u64) -> bool
+    needs { std.sys.Fs }
+    fails { DbError, std.sys.IoError }
+{
+    let pin = pool.fetch(page)?
+    defer pool.unpin(move pin)
+    t_same(pool.bytes(pin), t_page(mark))
+}
+
+/// "hits misses evictions writes".
+fn t_stats(pool: Pool) -> str {
+    let s = pool.stats()
+    "${s.hits} ${s.misses} ${s.evictions} ${s.writes}"
+}
+
+/// Runs a trace on a fresh pool. "5" fetches and unpins page 5, "w5" also changes it, "n"
+/// allocates a page, "m" allocates and changes one, "f" flushes.
+fn t_trace(frames: u64, pages: u64, words: str) -> str fails { DbError, std.sys.IoError } {
+    provide { std.sys.MemFs } {
+        let pool = t_pool(frames, pages)?
+        defer pool.abandon()
+        for w in words.split(" ") {
+            if w == "f" { pool.flush()? } else if w == "n" || w == "m" {
+                let pin = pool.allocate()?
+                if w == "m" { t_poke(mut pool, pin, 0, 1) }
+                pool.unpin(move pin)
+            } else if w.starts_with("w") {
+                t_change(mut pool, t_digit(w, 1), 50)?
+            } else {
+                let pin = pool.fetch(t_digit(w, 0))?
+                pool.unpin(move pin)
+            }
+        }
+        t_stats(pool)
+    }
+}
+
+/// The digit at `at` in `text`, as a number.
+fn t_digit(text: str, at: u64) -> u64 { (text.byte(at) - '0').to_u64() }
+
+// ---- Fetch, change, write back ----
+
+test "B1 fetch gives the page's bytes and its number" {
+    provide { std.sys.MemFs } {
+        let pool = t_pool(3, 5)?
+        defer pool.abandon()
+        let a = pool.fetch(4)?
+        defer pool.unpin(move a)
+        let b = pool.fetch(2)?
+        defer pool.unpin(move b)
+        assert a.page() == 4
+        assert b.page() == 2
+        assert t_same(pool.bytes(a), t_page(4))
+        assert t_same(pool.bytes(b), t_page(2))
+    }
+}
+
+test "AC7 changes survive eviction, close and reopening" {
+    provide { std.sys.MemFs } {
+        let pool = t_pool(2, 6)?
+        {
+            errdefer pool.abandon()
+            for page in 1..=6u64 { t_change(mut pool, page, page + 100)? }
+            for page in 1..=6u64 { assert t_holds(mut pool, page, page + 100)? }
+        }
+        pool.close()?
+        let again = Pool.new(Pager.open("a.pdb")?, 3)
+        defer again.abandon()
+        for page in 1..=6u64 { assert t_holds(mut again, page, page + 100)? }
+    }
+}
+
+test "AC7 a change stays in memory until it is written back" {
+    provide { std.sys.MemFs } {
+        let pool = t_pool(2, 3)?
+        defer pool.abandon()
+        t_change(mut pool, 1, 100)?
+        assert t_same(std.sys.Fs.read("a.pdb")?.view_of()[4096..8192], t_page(1))
+        pool.flush()?
+        assert t_same(std.sys.Fs.read("a.pdb")?.view_of()[4096..8192], t_page(100))
+    }
+}
+
+test "AC7 flush writes changed pages once, also while they are pinned" {
+    provide { std.sys.MemFs } {
+        let pool = t_pool(3, 3)?
+        defer pool.abandon()
+        let pin = pool.fetch(2)?
+        defer pool.unpin(move pin)
+        t_poke(mut pool, pin, 4095, 77)
+        t_change(mut pool, 3, 100)?
+        assert t_touch(mut pool, 1) == "ok"
+        pool.flush()?
+        assert t_stats(pool) == "0 3 0 2"
+        pool.flush()?
+        assert t_stats(pool) == "0 3 0 2"
+        assert std.sys.Fs.read("a.pdb")?[3 * 4096 - 1] == 77
+        t_poke(mut pool, pin, 4095, 78)
+        pool.flush()?
+        assert t_stats(pool) == "0 3 0 3"
+        assert std.sys.Fs.read("a.pdb")?[3 * 4096 - 1] == 78
+    }
+}
+
+// ---- New pages ----
+
+test "B2 a new page is zero even in a used frame" {
+    provide { std.sys.MemFs } {
+        let pool = t_pool(1, 2)?
+        {
+            errdefer pool.abandon()
+            t_change(mut pool, 2, 100)?
+            let pin = pool.allocate()?
+            defer pool.unpin(move pin)
+            assert pin.page() == 3
+            assert t_is_zero(pool.bytes(pin))
+            t_poke(mut pool, pin, 0, 5)
+        }
+        pool.close()?
+        let p = Pager.open("a.pdb")?
+        defer p.abandon()
+        assert p.page_count() == 4
+        let b = std.bytes.Bytes.new()
+        p.read_page(2, mut b)?
+        assert t_same(b, t_page(100))
+        p.read_page(3, mut b)?
+        assert b.byte(0) == 5
+        assert t_is_zero(b.view_of()[1..4096])
+    }
+}
+
+// ---- Eviction order and counters ----
+
+test "AC5 the textbook reference string" {
+    let words = "8 1 2 3 1 4 1 5 3 4 1 4 3 2 3 1 2 8 1 2"
+    let want: Vec<str> = ["0 20 19 0", "3 17 15 0", "8 12 9 0", "12 8 4 0", "13 7 2 0", "14 6 0 0", "14 6 0 0"]
+    for i in 0..7u64 { assert t_trace(i + 1, 8, words)? == want[i] }
+}
+
+test "AC5 more frames never cost more misses" {
+    assert t_trace(3, 5, "1 2 3 4 1 2 5 1 2 3 4 5")? == "2 10 7 0"
+    assert t_trace(4, 5, "1 2 3 4 1 2 5 1 2 3 4 5")? == "4 8 4 0"
+}
+
+test "AC5 a loop one page longer than the pool never hits" {
+    assert t_trace(4, 5, "1 2 3 4 5 1 2 3 4 5")? == "0 10 6 0"
+    assert t_trace(5, 5, "1 2 3 4 5 1 2 3 4 5")? == "5 5 0 0"
+}
+
+test "AC5 only changed pages are written back" {
+    assert t_trace(3, 8, "w1 2 3 4 1")? == "0 5 2 1"
+    assert t_trace(3, 8, "w1 w1 w2 3 f f 4 5 6")? == "1 6 3 2"
+    assert t_trace(3, 8, "w1 f 1 2 3 4")? == "1 4 1 1"
+    assert t_trace(3, 8, "w1 f w1 2 3 4")? == "1 4 1 2"
+}
+
+test "AC5 a new page is neither a hit nor a miss, but it is a use" {
+    assert t_trace(2, 3, "n n n 4 5 6")? == "0 3 4 0"
+    assert t_trace(2, 3, "m m m 4 f")? == "0 1 2 3"
+    assert t_trace(3, 3, "1 2 3 n 1")? == "0 4 2 0"
+}
+
+// ---- Pins ----
+
+test "AC6 a pinned page is never evicted" {
+    provide { std.sys.MemFs } {
+        let pool = t_pool(2, 8)?
+        defer pool.abandon()
+        let pin = pool.fetch(1)?
+        for page in 2..=4u64 { assert t_touch(mut pool, page) == "ok" }
+        let still = t_same(pool.bytes(pin), t_page(1))
+        pool.unpin(move pin)
+        assert still
+        assert t_stats(pool) == "0 4 2 0"
+        for page in [5u64, 6, 1] { assert t_touch(mut pool, page) == "ok" }
+        assert t_stats(pool) == "0 7 5 0"
+    }
+}
+
+test "AC6 unpinning is not a use" {
+    provide { std.sys.MemFs } {
+        let pool = t_pool(2, 3)?
+        defer pool.abandon()
+        let pin = pool.fetch(1)?
+        let two = t_touch(mut pool, 2)
+        pool.unpin(move pin)
+        assert two == "ok"
+        for page in [3u64, 2] { assert t_touch(mut pool, page) == "ok" }
+        assert t_stats(pool) == "1 3 1 0"
+    }
+}
+
+test "AC6 a page pinned twice needs two unpins" {
+    provide { std.sys.MemFs } {
+        let pool = t_pool(1, 3)?
+        defer pool.abandon()
+        let a = pool.fetch(1)?
+        {
+            defer pool.unpin(move a)
+            let b = pool.fetch(1)?
+            pool.unpin(move b)
+            assert t_touch(mut pool, 2) == "DbError.PoolFull"
+        }
+        assert t_touch(mut pool, 2) == "ok"
+        assert t_stats(pool) == "1 2 1 0"
+    }
+}
+
+test "AC6 when every frame is pinned nothing changes" {
+    provide { std.sys.MemFs } {
+        let pool = t_pool(2, 4)?
+        {
+            errdefer pool.abandon()
+            let a = pool.fetch(1)?
+            defer pool.unpin(move a)
+            let b = pool.fetch(2)?
+            defer pool.unpin(move b)
+            t_poke(mut pool, b, 0, 200)
+            for _ in 0..3u64 {
+                assert t_touch(mut pool, 3) == "DbError.PoolFull"
+                assert t_allocate(mut pool) == "DbError.PoolFull"
+            }
+            assert t_stats(pool) == "0 2 0 0"
+            assert t_touch(mut pool, 1) == "ok"
+            assert t_same(pool.bytes(a), t_page(1))
+            assert pool.bytes(b)[0] == 200
+        }
+        pool.close()?
+        let p = Pager.open("a.pdb")?
+        defer p.abandon()
+        assert p.page_count() == 5
+    }
+}
+
+test "AC6 a bad page number is reported first and costs nothing" {
+    provide { std.sys.MemFs } {
+        let pool = t_pool(2, 4)?
+        defer pool.abandon()
+        for page in [1u64, 2] { assert t_touch(mut pool, page) == "ok" }
+        for page in [0u64, 5, u64.MAX] { assert t_touch(mut pool, page) == "DbError.BadPage { page: $page }" }
+        assert t_stats(pool) == "0 2 0 0"
+        for page in [1u64, 2] { assert t_touch(mut pool, page) == "ok" }
+        assert t_stats(pool) == "2 2 0 0"
+        let a = pool.fetch(1)?
+        defer pool.unpin(move a)
+        let b = pool.fetch(2)?
+        defer pool.unpin(move b)
+        assert t_touch(mut pool, 9) == "DbError.BadPage { page: 9 }"
+    }
+}
+
+// ---- Random work against a simple slow model ----
+
+/// The model: the pages in memory from least to most recently used, with their dirty flags.
+struct t_Slow { frames: u64, pages: Vec<u64>, dirty: Vec<bool>, stats: PoolStats }
+
+fn t_Slow.make_room(mut m: t_Slow) {
+    if m.pages.len() < m.frames { return }
+    if m.dirty[0] { m.stats.writes += 1 }
+    m.stats.evictions += 1
+    let _ = m.pages.remove(0) ?? 0
+    let _ = m.dirty.remove(0) ?? false
+}
+
+fn t_Slow.use_page(mut m: t_Slow, page: u64, change: bool) {
+    let was_dirty = false
+    for i in 0..m.pages.len() {
+        if m.pages[i] == page {
+            m.stats.hits += 1
+            let _ = m.pages.remove(i) ?? 0
+            was_dirty = m.dirty.remove(i) ?? false
+            m.pages.push(page)
+            m.dirty.push(was_dirty || change)
+            return
+        }
+    }
+    m.make_room()
+    m.stats.misses += 1
+    m.pages.push(page)
+    m.dirty.push(change)
+}
+
+test "AC8 random work matches a simple model" (seed: u64) {
+    let t = std.tape.fresh(seed)
+    let frames = 1 + t.pick(6)
+    provide { std.sys.MemFs } {
+        let pool = t_pool(frames, 5)?
+        defer pool.abandon()
+        let marks: Vec<u64> = [0, 1, 2, 3, 4, 5]
+        let m = t_Slow { frames, pages: [], dirty: [], stats: PoolStats {} }
+        for step in 0..400u64 {
+            let page = 1 + t.pick(marks.len() - 1)
+            let what = t.pick(20)
+            if what < 11 {
+                assert t_holds(mut pool, page, marks[page])?
+                m.use_page(page, false)
+            } else if what < 18 {
+                t_change(mut pool, page, 1000 + step)?
+                marks[page] = 1000 + step
+                m.use_page(page, true)
+            } else if what == 18 && marks.len() < 12 {
+                let pin = pool.allocate()?
+                let number = pin.page()
+                let _ = std.slice.copy_bytes(mut pool.bytes_mut(pin), t_page(step))
+                pool.unpin(move pin)
+                assert number == marks.len()
+                m.make_room()
+                m.pages.push(number)
+                m.dirty.push(true)
+                marks.push(step)
+            } else if what == 19 {
+                pool.flush()?
+                for i in 0..m.dirty.len() {
+                    if m.dirty[i] { m.stats.writes += 1 }
+                    m.dirty[i] = false
+                }
+            }
+            assert pool.stats() == m.stats
+        }
+        pool.flush()?
+        let file = std.sys.Fs.read("a.pdb")?
+        for page in 1..marks.len() {
+            assert t_same(file.view_of()[page * 4096..page * 4096 + 4096], t_page(marks[page]))
+        }
+    }
+}
+
+test "AC8 two pinned pages keep their bytes while others come and go" (seed: u64) {
+    let t = std.tape.fresh(seed)
+    provide { std.sys.MemFs } {
+        let pool = t_pool(3, 9)?
+        defer pool.abandon()
+        let a = pool.fetch(1 + t.pick(4))?
+        defer pool.unpin(move a)
+        let b = pool.fetch(5 + t.pick(4))?
+        defer pool.unpin(move b)
+        for _ in 0..200u64 {
+            let page = 1 + t.pick(9)
+            assert t_holds(mut pool, page, page)?
+            assert t_same(pool.bytes(a), t_page(a.page()))
+            assert t_same(pool.bytes(b), t_page(b.page()))
+        }
+    }
+}

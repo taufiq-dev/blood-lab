@@ -1,0 +1,76 @@
+{
+  "name": "blood-lab",
+  "displayName": "Blood (blood-lab)",
+  "description": "Syntax colours for Blood, plus errors, types and go to definition from the compiler's own language server.",
+  "version": "0.2.0",
+  "publisher": "blood-lab",
+  "private": true,
+  "engines": {
+    "vscode": "^1.110.0"
+  },
+  "categories": [
+    "Programming Languages"
+  ],
+  "main": "./dist/extension.js",
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "Colours always work. The language server starts once you trust the folder."
+    }
+  },
+  "contributes": {
+    "languages": [
+      {
+        "id": "blood",
+        "aliases": [
+          "Blood"
+        ],
+        "extensions": [
+          ".blood"
+        ],
+        "configuration": "./language-configuration.json",
+        "icon": { "light": "./icons/blood.svg", "dark": "./icons/blood.svg" }
+      }
+    ],
+    "grammars": [
+      {
+        "language": "blood",
+        "scopeName": "source.blood",
+        "path": "./syntaxes/blood.tmLanguage.json"
+      }
+    ],
+    "commands": [
+      {
+        "command": "blood.restart",
+        "title": "Restart Language Server",
+        "category": "Blood"
+      }
+    ],
+    "configuration": {
+      "title": "Blood",
+      "properties": {
+        "blood.path": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "markdownDescription": "Full path to the `blood` program. Leave it empty to look on your PATH, then in `~/.blood/bin`."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "check": "tsc --noEmit",
+    "build": "esbuild src/extension.ts --bundle --platform=node --format=cjs --external:vscode --minify --outfile=dist/extension.js",
+    "package": "npm run check && npm run build && vsce package --no-dependencies --allow-missing-repository --skip-license --out blood-lab.vsix"
+  },
+  "dependencies": {
+    "vscode-languageclient": "12.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.5",
+    "@types/vscode": "1.110.0",
+    "@vscode/vsce": "4.1.1",
+    "esbuild": "0.28.2",
+    "typescript": "7.1.2"
+  }
+}

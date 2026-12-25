@@ -1,0 +1,135 @@
+/// The rest of Part B: AC6 to AC8. Needs: Heap.free.
+/// Uses helpers from block_tests.blood and alloc_tests.blood.
+namespace heap
+
+/// Runs a short script on a new heap. "a24" allocates 24 bytes and "f0" frees block 0, counting
+/// the allocations from 0. Returns an address for each "a", "ok" for each "f", a word for each
+/// error, and then the map.
+fn t_play(fit: Fit, capacity: u64, script: str) -> str fails { BadCapacity } {
+    let h = Heap.new(capacity, fit)?
+    let addrs: Vec<u64> = []
+    let out = ""
+    for step in script.split(" ") {
+        let n = t_number(step[1..])
+        let got = if step.starts_with("a") { t_alloc(mut h, n) } else { t_free(mut h, addrs[n]) }
+        if step.starts_with("a") { addrs.push(t_number(got)) }
+        out.push("$got ")
+    }
+    out.push(h.map())
+    out
+}
+
+fn t_free(mut h: Heap, addr: u64) -> str {
+    try { h.free(addr)?; "ok" } catch { e => t_error(e) }
+}
+
+// ---- Merging: one test for each case, so a failure names the broken one ----
+
+test "AC6 free with used blocks on both sides" {
+    assert t_play(.First, 512, "a24 a100 a40 f1")? == "16 64 192 ok |##|.......|###|..............."
+}
+
+test "AC6 free merges with the block after it" {
+    assert t_play(.First, 512, "a24 a100 a40 a16 f2 f1")? == "16 64 192 256 ok ok |##|...........|#|............."
+}
+
+test "AC6 free merges with the block before it" {
+    assert t_play(.First, 512, "a24 a100 a40 a16 f1 f2")? == "16 64 192 256 ok ok |##|...........|#|............."
+}
+
+test "AC6 free merges with both neighbours" {
+    assert t_play(.First, 512, "a24 a100 a40 a16 f0 f2 f1")? == "16 64 192 256 ok ok ok |..............|#|............."
+}
+
+test "AC6 free merges with the rest of the heap" {
+    assert t_play(.First, 512, "a24 a100 a40 f2")? == "16 64 192 ok |##|#######|..................."
+}
+
+test "AC6 the first and the last block have a fence beside them" {
+    assert t_play(.First, 112, "a16 a16 a16 f0")? == "16 48 80 ok |.|#|#"
+    assert t_play(.First, 112, "a16 a16 a16 f2")? == "16 48 80 ok |#|#|."
+    assert t_play(.First, 48, "a16 f0")? == "16 ok |."
+}
+
+test "AC6 a merged block has new tags at its two ends" {
+    let h = Heap.new(512, .First)?
+    let a = h.alloc(24)?
+    let b = h.alloc(100)?
+    let c = h.alloc(40)?
+    let _ = h.alloc(16)?
+    h.free(a)?
+    h.free(c)?
+    assert t_tags(h) == "0:1 8:48 48:48 56:129 176:129 184:64 240:64 248:33 272:33 280:224 496:224 504:1"
+    h.free(b)?
+    assert t_tags(h) == "0:1 8:240 240:240 248:33 272:33 280:224 496:224 504:1"
+}
+
+test "AC6 blocks freed in any order leave one free block" {
+    let orders = ["f0 f1 f2 f3", "f3 f2 f1 f0", "f0 f2 f1 f3", "f1 f3 f0 f2", "f2 f0 f3 f1", "f1 f2 f3 f0"]
+    for order in orders {
+        assert t_play(.First, 288, "a24 a50 a16 a90 $order")? == "16 64 144 176 ok ok ok ok |................"
+    }
+}
+
+// ---- Using freed memory again ----
+
+test "AC7 first fit takes the lowest free block that is big enough" {
+    assert t_play(.First, 512, "a24 a100 a40 f0 f1 a40")? == "16 64 192 ok ok 16 |###|......|###|..............."
+    assert t_play(.First, 512, "a24 a100 a40 a16 f0 f2 a40")? == "16 64 192 256 ok ok 192 |..|#######|###|#|............."
+}
+
+test "AC7 a freed block is split again" {
+    assert t_play(.First, 512, "a24 a100 a40 f1 a30")? == "16 64 192 ok 64 |##|##|....|###|..............."
+    assert t_play(.First, 512, "a24 a100 a40 f1 a90")? == "16 64 192 ok 64 |##|#######|###|..............."
+}
+
+test "AC7 free memory in pieces can't hold one large block" {
+    assert t_play(.First, 272, "a48 a48 a48 a48 f0 f2 a64")? == "16 80 144 208 ok ok full |...|###|...|###"
+    assert t_play(.First, 272, "a48 a48 a48 a48 f0 f2 f1 a64")? == "16 80 144 208 ok ok ok 16 |####|......|###"
+}
+
+// ---- Bad addresses ----
+
+test "AC8 freeing twice fails" {
+    assert t_play(.First, 512, "a24 a100 a40 f1 f1")? == "16 64 192 ok freed |##|.......|###|..............."
+}
+
+test "AC8 freeing twice fails after the block was merged away" {
+    assert t_play(.First, 512, "a24 a100 a40 f0 f1 f1 f0")? == "16 64 192 ok ok freed freed |..........|###|..............."
+}
+
+test "AC8 every offset of the heap is classified" {
+    let h = Heap.new(256, .First)?
+    let a = h.alloc(24)?
+    let b = h.alloc(40)?
+    let c = h.alloc(16)?
+    h.free(b)?
+    let before = h.raw().to_vec()
+    for at in 0..300u64 {
+        if at == a || at == c { continue }
+        let free = (at >= 56 && at < 120) || (at >= 152 && at < 248)
+        assert t_free(mut h, at) == (if free { "freed" } else { "bad" })
+    }
+    assert t_free(mut h, 18446744073709551615) == "bad"
+    assert t_free(mut h, 18446744073709551600) == "bad"
+    assert std.bytes.eq(h.raw(), before)
+}
+
+test "AC8 bytes that look like a block inside a payload don't fool free" {
+    let h = Heap.new(256, .First)?
+    let a = h.alloc(100)?
+    let p = h.payload_mut(a)?
+    for i in 0..p.len() { p[i] = if i % 8 == 0 { 33 } else { 0 } }
+    for at in [32u64, 48, 64, 80, 96, 112] { assert t_free(mut h, at) == "bad" }
+    assert h.map() == "|#######|......"
+}
+
+test "AC8 an address used again belongs to the new block" {
+    let h = Heap.new(256, .First)?
+    let old = h.alloc(24)?
+    h.free(old)?
+    let new = h.alloc(24)?
+    assert new == old
+    assert t_free(mut h, old) == "ok"
+    assert t_free(mut h, new) == "freed"
+}

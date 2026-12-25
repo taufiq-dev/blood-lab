@@ -1,0 +1,95 @@
+/// Part A, first half: AC1 and AC2. Storing, replacing and finding entries, with no balancing.
+/// Needs: TreeMap.new, len, insert_unbalanced, get_view, get.
+namespace ordmap
+
+test "A1 a new map is empty" {
+    let t = TreeMap.new<i64, str>()
+    assert t.len() == 0
+    assert t.get_view(1).is_none()
+    assert (t.get(1) ?? "missing") == "missing"
+}
+
+test "AC1 insert_unbalanced adds new keys and finds them again" {
+    let t = TreeMap.new<i64, str>()
+    let keys: Vec<i64> = [50, 30, 40, 70, 20, 60, 35, 80, 65, 45]
+    let done = 0u64
+    for k in keys {
+        assert t.insert_unbalanced(k, "v$k").is_none()
+        done += 1
+        assert t.len() == done
+    }
+    for k in keys { assert t.get(k)? == "v$k" }
+    for k in [0i64, 25, 42, 55, 99] { assert t.get_view(k).is_none() }
+}
+
+test "AC2 a repeated key replaces the value and hands back the old one" {
+    let t = TreeMap.new<i64, str>()
+    for k in [2i64, 1, 3] { assert t.insert_unbalanced(k, "old $k").is_none() }
+    for k in [1i64, 2, 3] {
+        assert t.insert_unbalanced(k, "new $k") == .Some("old $k")
+        assert t.get(k)? == "new $k"
+    }
+    assert t.insert_unbalanced(2, "third") == .Some("new 2")
+    assert t.len() == 3
+    assert t.get(1)? == "new 1"
+    assert t.get(2)? == "third"
+    assert t.get(3)? == "new 3"
+}
+
+test "A4 get_view lends the stored value" {
+    let t = TreeMap.new<i64, Vec<u64>>()
+    let _ = t.insert_unbalanced(7, [1, 2, 3])
+    if t.get_view(7) is .Some(list) { assert list.len() == 3 } else { assert false }
+    assert t.get_view(8).is_none()
+    assert t.len() == 1
+}
+
+test "A5 get fails with NotFound, which ?? can replace" {
+    let t = TreeMap.new<i64, i64>()
+    let _ = t.insert_unbalanced(7, 70)
+    assert (t.get(7) ?? -1) == 70
+    assert (t.get(8) ?? -1) == -1
+    let missing = try { t.get(8)?; false } catch { NotFound { .. } => true }
+    assert missing
+}
+
+test "A3 text keys work, in text order" {
+    let t = TreeMap.new<str, u64>()
+    let words = ["pear", "apple", "fig", "applesauce", "Fig", ""]
+    let at = 0u64
+    for w in words { let _ = t.insert_unbalanced(w.clone(), at); at += 1 }
+    assert t.len() == 6
+    at = 0
+    for w in words { assert t.get(w)? == at; at += 1 }
+    assert t.get_view("app").is_none()
+}
+
+/// A key type of our own: ordered by `major`, then by `minor`.
+@derive(Eq, Ord, Show)
+struct TVersion { major: u64, minor: u64 }
+
+test "A3 any key type with Ord works" {
+    let t = TreeMap.new<TVersion, str>()
+    for major in 0..5u64 {
+        for minor in 0..5u64 {
+            let key = TVersion { major: 4 - major, minor }
+            let _ = t.insert_unbalanced(move key, "${4 - major}.$minor")
+        }
+    }
+    assert t.len() == 25
+    assert t.get(TVersion { major: 3, minor: 2 })? == "3.2"
+    assert t.get(TVersion { major: 2, minor: 3 })? == "2.3"
+    assert t.get_view(TVersion { major: 5, minor: 0 }).is_none()
+}
+
+test "A3 the smallest and largest keys are ordinary keys" {
+    let t = TreeMap.new<i64, str>()
+    let low = -9223372036854775807i64 - 1
+    let high = 9223372036854775807i64
+    let _ = t.insert_unbalanced(high, "high")
+    let _ = t.insert_unbalanced(low, "low")
+    let _ = t.insert_unbalanced(0, "zero")
+    assert t.get(high)? == "high"
+    assert t.get(low)? == "low"
+    assert t.get(0)? == "zero"
+}

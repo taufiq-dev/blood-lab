@@ -1,0 +1,182 @@
+/// Part D: AC17, damaged node pages. Uses helpers from pager_tests, leaf_tests,
+/// split_tests and delete_tests.
+/// Needs nothing beyond what delete_tests.blood needs.
+///
+/// Except for the first one, these tests accept any answer, but not a trap and not an endless loop.
+/// In the first test, `check` must also notice the copied page. An endless loop shows up as
+/// `timeout` after 30 seconds, and endless recursion as `crash` with "possible stack overflow".
+/// Both mean that your code is following a circle of pages.
+namespace pagedb
+
+fn t_shape(mut db: Db) -> str needs { std.sys.Fs } {
+    try { "${db.shape()?}" } catch {
+        std.sys.IoError { kind, .. } => t_io(kind)
+        e => "$e"
+    }
+}
+
+fn t_scan(mut db: Db, first: u64) -> str needs { std.sys.Fs } {
+    try { t_text(db.scan(first, u64.MAX)?) } catch {
+        std.sys.IoError { kind, .. } => t_io(kind)
+        e => "$e"
+    }
+}
+
+/// Runs every reading function on "a.pdb" and returns what `check` said.
+fn t_read_all(key: u64) -> str needs { std.sys.Fs } {
+    try {
+        let db = Db.open("a.pdb", 4)?
+        defer db.abandon()
+        for k in 0..30u64 { let _ = t_get(mut db, k) }
+        let _ = t_get(mut db, key)
+        let _ = t_shape(mut db)
+        let _ = t_scan(mut db, 0)
+        let _ = t_scan(mut db, key)
+        t_check("a.pdb")
+    } catch {
+        std.sys.IoError { kind, .. } => t_io(kind)
+        e => "$e"
+    }
+}
+
+test "AC17 a page copied over another page" {
+    provide { std.sys.MemFs } {
+        t_tree(Limits { leaf_max: 3, inner_max: 3 }, .Up, 24)?
+        let good = std.sys.Fs.read("a.pdb")?
+        let pages = good.len() / 4096
+        for a in 1..pages {
+            for b in 1..pages {
+                if a == b { continue }
+                std.sys.Fs.write("a.pdb", good)?
+                t_patch("a.pdb", b * 4096, good.view_of()[a * 4096..a * 4096 + 4096])?
+                assert t_read_all(a).starts_with("DbError.BadPage")
+            }
+        }
+    }
+}
+
+test "AC17 every byte of a full leaf in turn" {
+    provide { std.sys.MemFs } {
+        t_tree(Limits {}, .Up, 63)?
+        let good = std.sys.Fs.read("a.pdb")?
+        for at in 4096..8192u64 {
+            std.sys.Fs.write("a.pdb", good)?
+            t_patch("a.pdb", at, [255])?
+            let _ = t_read_all(63)
+        }
+    }
+}
+
+test "AC17 one changed byte" (seed: u64) {
+    let t = std.tape.fresh(seed)
+    provide { std.sys.MemFs } {
+        t_tree(Limits { leaf_max: 4, inner_max: 4 }, .Scatter, 24)?
+        let good = std.sys.Fs.read("a.pdb")?
+        for _ in 0..250u64 {
+            let page = 1 + t.pick(good.len() / 4096 - 1)
+            // Most changes land near the start of the page, where the counts usually are.
+            let at = if t.pick(4) > 0 { t.pick(80) } else { t.pick(4096) }
+            std.sys.Fs.write("a.pdb", good)?
+            t_patch("a.pdb", page * 4096 + at, [t.pick(256).to_u8()])?
+            let _ = t_read_all(t.pick(10007))
+        }
+    }
+}
+
+test "AC17 a page of random bytes" (seed: u64) {
+    let t = std.tape.fresh(seed)
+    provide { std.sys.MemFs } {
+        t_tree(Limits { leaf_max: 4, inner_max: 4 }, .Scatter, 24)?
+        let good = std.sys.Fs.read("a.pdb")?
+        for _ in 0..50u64 {
+            let page = 1 + t.pick(good.len() / 4096 - 1)
+            let noise = [t.pick(256).to_u8() for _ in 0..4096u64]
+            // Keep the first few bytes half of the time, so that the page still looks like a node.
+            let from = t.pick(2) * t.pick(16)
+            std.sys.Fs.write("a.pdb", good)?
+            t_patch("a.pdb", page * 4096 + from, noise.view_of()[from..4096])?
+            let _ = t_read_all(t.pick(10007))
+        }
+    }
+}
+
+// ---- Changing a damaged file ----
+
+fn t_delete(mut db: Db, key: u64) -> str needs { std.sys.Fs } {
+    try { if db.delete(key)? { "gone" } else { "none" } } catch {
+        std.sys.IoError { kind, .. } => t_io(kind)
+        e => "$e"
+    }
+}
+
+/// Runs `put` and `delete` many times on "a.pdb", with the reading functions in between, and then
+/// writes everything back. The damage may get worse, so only a trap or a circle can fail this.
+fn t_change_all(key: u64) needs { std.sys.Fs } {
+    try {
+        let db = Db.open("a.pdb", 4)?
+        defer db.abandon()
+        for k in 0..40u64 {
+            let _ = t_put(mut db, k * 7919 % 97, "new")
+            let _ = t_delete(mut db, k * 31 % 53)
+        }
+        let _ = t_put(mut db, key, "far")
+        let _ = t_delete(mut db, u64.MAX)
+        let _ = t_put(mut db, u64.MAX, "last")
+        let _ = t_shape(mut db)
+        let _ = t_scan(mut db, 0)
+        db.flush()?
+    } catch {
+        std.sys.IoError { .. } => ()
+        _ => ()
+    }
+    let _ = t_check("a.pdb")
+}
+
+test "AC17 put and delete with a page copied over another page" {
+    provide { std.sys.MemFs } {
+        t_tree(Limits { leaf_max: 3, inner_max: 3 }, .Up, 24)?
+        let good = std.sys.Fs.read("a.pdb")?
+        let pages = good.len() / 4096
+        for a in 1..pages {
+            for b in 1..pages {
+                if a == b { continue }
+                std.sys.Fs.write("a.pdb", good)?
+                t_patch("a.pdb", b * 4096, good.view_of()[a * 4096..a * 4096 + 4096])?
+                t_change_all(a)
+            }
+        }
+    }
+}
+
+test "AC17 put and delete with changed bytes" (seed: u64) {
+    let t = std.tape.fresh(seed)
+    provide { std.sys.MemFs } {
+        t_tree(Limits { leaf_max: 4, inner_max: 4 }, .Scatter, 24)?
+        let good = std.sys.Fs.read("a.pdb")?
+        for _ in 0..150u64 {
+            let page = 1 + t.pick(good.len() / 4096 - 1)
+            // Most changes land near the start of the page, where the counts usually are.
+            let at = if t.pick(4) > 0 { t.pick(80) } else { t.pick(4096) }
+            std.sys.Fs.write("a.pdb", good)?
+            t_patch("a.pdb", page * 4096 + at, [t.pick(256).to_u8()])?
+            t_change_all(t.pick(10007))
+        }
+    }
+}
+
+test "AC17 put and delete with each early byte changed" {
+    provide { std.sys.MemFs } {
+        t_tree(Limits { leaf_max: 4, inner_max: 4 }, .Scatter, 24)?
+        let good = std.sys.Fs.read("a.pdb")?
+        for page in 1..good.len() / 4096 {
+            for at in 0..64u64 {
+                // As counts, 63 and 252 are over the limit of this tree, but still fit in a page.
+                for value in [5u8, 63, 252] {
+                    std.sys.Fs.write("a.pdb", good)?
+                    t_patch("a.pdb", page * 4096 + at, [value])?
+                    t_change_all(page)
+                }
+            }
+        }
+    }
+}

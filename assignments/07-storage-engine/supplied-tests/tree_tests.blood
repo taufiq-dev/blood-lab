@@ -1,0 +1,177 @@
+/// Part C with inner splits: AC11 to AC13. Uses helpers from leaf_tests.blood and split_tests.blood.
+/// Needs: inner splits in Db.put, and Db.pool_stats.
+namespace pagedb
+
+/// Pages asked of the pool so far.
+fn t_requests(db: Db) -> u64 {
+    let s = db.pool_stats()
+    s.hits + s.misses
+}
+
+// ---- Shape ----
+
+test "AC11 ten keys in the smallest nodes" {
+    let limits = Limits { leaf_max: 2, inner_max: 3 }
+    assert t_build(limits, 4, .Up, 10)? == "10 3 9"
+    assert t_build(limits, 4, .Down, 10)? == "10 4 17"
+    assert t_build(limits, 4, .Scatter, 10)? == "10 3 12"
+    assert t_build(limits, 4, .EvensThenOdds, 10)? == "10 3 10"
+}
+
+test "AC11 a tree ten levels high works with four frames" {
+    let limits = Limits { leaf_max: 2, inner_max: 3 }
+    assert t_build(limits, 4, .Up, 1000)? == "1000 9 995"
+    assert t_build(limits, 4, .Down, 1000)? == "1000 10 1991"
+    assert t_build(limits, 4, .Scatter, 1000)? == "1000 9 1111"
+    assert t_build(limits, 4, .EvensThenOdds, 1000)? == "1000 9 996"
+}
+
+test "AC11 1000 keys, even and odd limits" {
+    assert t_build(Limits { leaf_max: 3, inner_max: 4 }, 5, .Up, 1000)? == "1000 7 752"
+    assert t_build(Limits { leaf_max: 3, inner_max: 4 }, 5, .Down, 1000)? == "1000 9 988"
+    assert t_build(Limits { leaf_max: 3, inner_max: 4 }, 5, .Scatter, 1000)? == "1000 7 601"
+    assert t_build(Limits { leaf_max: 5, inner_max: 5 }, 5, .Up, 1000)? == "1000 6 499"
+    assert t_build(Limits { leaf_max: 5, inner_max: 5 }, 5, .Down, 1000)? == "1000 6 499"
+    assert t_build(Limits { leaf_max: 5, inner_max: 5 }, 5, .Scatter, 1000)? == "1000 5 364"
+}
+
+test "AC11 10000 keys with the default limits" {
+    assert t_build(Limits {}, 8, .Up, 10000)? == "10000 3 316"
+    assert t_build(Limits {}, 8, .Down, 10000)? == "10000 3 316"
+    assert t_build(Limits {}, 8, .Scatter, 10000)? == "10000 3 258"
+}
+
+// ---- Random work against a sorted list ----
+
+/// The model: keys in ascending order, each with its value.
+struct t_Model { all: Vec<Entry> }
+
+fn t_Model.get(m: t_Model, key: u64) -> Option<str> {
+    for e in m.all { if e.key == key { return .Some(e.value.clone()) } }
+    .None
+}
+
+/// Returns whether the key is new.
+fn t_Model.put(mut m: t_Model, key: u64, value: str) -> bool {
+    let at = 0u64
+    while at < m.all.len() && m.all[at].key < key { at += 1 }
+    if at < m.all.len() && m.all[at].key == key {
+        m.all[at].value = value.clone()
+        return false
+    }
+    m.all.insert(at, Entry { key, value: value.clone() }) ?? ()
+    true
+}
+
+fn t_Model.scan(m: t_Model, first: u64, last: u64) -> Vec<Entry> {
+    [e.clone() for e in m.all if e.key >= first && e.key <= last]
+}
+
+/// 100 random puts, gets and scans, each compared with the model.
+fn t_work(mut db: Db, mut m: t_Model, mut t: std.Tape)
+    needs { std.sys.Fs, std.test.Asserts }
+    fails { DbError, std.sys.IoError }
+{
+    for _ in 0..100u64 {
+        let key = t.pick(400)
+        let what = t.pick(10)
+        if what < 7 {
+            let value = t_repeat("ab", t.pick(28))
+            assert db.put(key, value)? == m.put(key, value)
+        } else if what < 9 {
+            assert db.get(key)? == m.get(key)
+        } else {
+            let last = t.pick(400)
+            assert db.scan(key, last)? == m.scan(key, last)
+        }
+    }
+    assert db.scan(0, u64.MAX)? == m.all
+    assert db.shape()?.keys == m.all.len()
+}
+
+test "AC12 random work with reopening matches a sorted list" (seed: u64) {
+    let t = std.tape.fresh(seed)
+    let limits = Limits { leaf_max: 2 + t.pick(5), inner_max: 3 + t.pick(4) }
+    let m = t_Model { all: [] }
+    provide { std.sys.MemFs } {
+        let first = Db.create("a.pdb", limits, 4)?
+        first.close()?
+        for _ in 0..8u64 {
+            let db = Db.open("a.pdb", 4 + t.pick(5))?
+            {
+                errdefer db.abandon()
+                t_work(mut db, mut m, mut t)?
+            }
+            db.close()?
+        }
+    }
+}
+
+// ---- Cost ----
+
+test "AC13 a get asks for one page per level" {
+    provide { std.sys.MemFs } {
+        let db = Db.create("a.pdb", Limits { leaf_max: 4, inner_max: 5 }, 16)?
+        defer db.abandon()
+        t_fill(mut db, .Scatter, 2000)?
+        let s = db.shape()?
+        assert s == Shape { keys: 2000, height: 6, pages: 883 }
+        for i in 1..=100u64 {
+            let before = t_requests(db)
+            let _ = db.get(t_Order.Scatter.key(i * 20, 2000))?
+            assert t_requests(db) - before <= s.height
+            let misses = db.pool_stats().misses
+            let _ = db.get(t_Order.Scatter.key(i * 20, 2000))?
+            assert db.pool_stats().misses == misses
+        }
+    }
+}
+
+test "AC13 a scan goes down once and then along the leaves" {
+    provide { std.sys.MemFs } {
+        let db = Db.create("a.pdb", Limits {}, 8)?
+        defer db.abandon()
+        t_fill(mut db, .Up, 10000)?
+        let s = db.shape()?
+        for first in [1u64, 4990, 5000, 5020, 9990] {
+            let before = t_requests(db)
+            assert db.scan(first, first + 9)?.len() == 10
+            assert t_requests(db) - before <= s.height + 2
+        }
+        let before = t_requests(db)
+        assert db.scan(0, u64.MAX)?.len() == 10000
+        assert t_requests(db) - before <= s.height + s.pages
+    }
+}
+
+test "AC13 reading changes no page" {
+    provide { std.sys.MemFs } {
+        let db = Db.create("a.pdb", Limits { leaf_max: 4, inner_max: 5 }, 8)?
+        defer db.abandon()
+        t_fill(mut db, .Scatter, 300)?
+        db.flush()?
+        let writes = db.pool_stats().writes
+        for key in 0..300u64 { let _ = db.get(key)? }
+        assert db.scan(0, u64.MAX)?.len() == 300
+        assert db.shape()?.keys == 300
+        db.flush()?
+        assert db.pool_stats().writes == writes
+    }
+}
+
+test "C8 a flushed tree opens after the program is lost" {
+    provide { std.sys.MemFs } {
+        let db = Db.create("a.pdb", Limits { leaf_max: 3, inner_max: 3 }, 4)?
+        {
+            errdefer db.abandon()
+            t_fill(mut db, .Scatter, 300)?
+            db.flush()?
+        }
+        db.abandon()
+        let again = Db.open("a.pdb", 4)?
+        defer again.abandon()
+        let all = again.scan(0, u64.MAX)?
+        assert all.len() == 300
+        for e in all { assert e.value == "v${e.key}" }
+    }
+}

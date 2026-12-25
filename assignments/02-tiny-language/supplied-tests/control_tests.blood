@@ -1,0 +1,142 @@
+/// Parts B and C for variables, blocks, `if` and `while`: AC5, AC6, AC7 and AC11.
+/// Needs: everything except functions and calls. Uses helpers from expression_tests.blood and
+/// calculator_tests.blood.
+namespace tiny
+
+// ---- AC5: statements as text ----
+
+test "AC5 let, assignment and blocks" {
+    assert t_tree("let x=1+2;x=x*2;{let y=x;{}}") == "let x = (1 + 2);\nx = (x * 2);\n{\n    let y = x;\n    {\n    }\n}\n"
+}
+
+test "AC5 if and while" {
+    assert t_tree("if a<1 {print 1;} else {print 2;} while true {a=a+1;}") == "if (a < 1) {\n    print 1;\n} else {\n    print 2;\n}\nwhile true {\n    a = (a + 1);\n}\n"
+    assert t_tree("if (a) {}") == "if a {\n}\n"
+}
+
+test "AC5 else if is shown in its long form" {
+    assert t_tree("if a {} else if b { x; } else {}") == "if a {\n} else {\n    if b {\n        x;\n    } else {\n    }\n}\n"
+    assert t_tree("if a {} else { if b { x; } else {} }") == t_tree("if a {} else if b { x; } else {}")
+}
+
+test "AC5 a comparison isn't an assignment" {
+    assert t_tree("a == 1;") == "(a == 1);\n"
+    assert t_tree("a = 1 == 2;") == "a = (1 == 2);\n"
+}
+
+// ---- AC6: syntax errors in statements ----
+
+test "AC6 let and assignment" {
+    assert t_tree("let 3 = 1;") == "syntax error at 1:5: expected a name, found '3'"
+    assert t_tree("let if = 1;") == "syntax error at 1:5: expected a name, found 'if'"
+    assert t_tree("let x;") == "syntax error at 1:6: expected '=', found ';'"
+    assert t_tree("let x == 1;") == "syntax error at 1:7: expected '=', found '=='"
+    assert t_tree("a = b = 1;") == "syntax error at 1:7: expected ';', found '='"
+}
+
+test "AC6 blocks" {
+    assert t_tree("if a print 1;") == "syntax error at 1:6: expected '{', found 'print'"
+    assert t_tree("while { }") == "syntax error at 1:7: expected an expression, found '{'"
+    assert t_tree("if a { } else print 1;") == "syntax error at 1:15: expected '{', found 'print'"
+    assert t_tree("{ print 1;") == "syntax error at 1:11: expected '}', found end of input"
+    assert t_tree("{ print 1 }") == "syntax error at 1:11: expected ';', found '}'"
+    assert t_tree("print 1; }") == "syntax error at 1:10: expected an expression, found '}'"
+    assert t_tree("else { }") == "syntax error at 1:1: expected an expression, found 'else'"
+}
+
+// ---- AC7: deep nesting ----
+
+test "AC7 deep blocks and long else-if chains" {
+    assert !t_tree("${t_repeat("{", 100)}${t_repeat("}", 100)}").starts_with("syntax error")
+    assert !t_tree("if a {}${t_repeat(" else if a {}", 99)}").starts_with("syntax error")
+    assert t_tree("${t_repeat("{", 100000)}").ends_with(": nested too deeply")
+    assert t_tree("if a {}${t_repeat(" else if a {}", 100000)}").ends_with(": nested too deeply")
+}
+
+test "AC7 nesting counts depth, not length" {
+    assert !t_tree(t_repeat("{ (1); -2; } if a {} else if b {} else {}\n", 1000)).starts_with("syntax error")
+}
+
+// ---- AC11: variables and scopes ----
+
+test "AC11 let and assignment" {
+    assert t_run("let x = 1; x = x + 1; print x; x = \"now text\"; print x;")? == "2\nnow text\n"
+}
+
+test "AC11 a block can hide an outer name" {
+    assert t_run("let x = 1; { let x = 2; print x; { let x = 3; print x; } print x; } print x;")? == "2\n3\n2\n1\n"
+}
+
+test "AC11 a new name's value is worked out before the name exists" {
+    assert t_run("let x = 1; { let x = x + 1; print x; } print x;")? == "2\n1\n"
+    assert t_run("let y = y;")? == "runtime error at 1:9: unknown name 'y'\n"
+}
+
+test "AC11 assignment changes the nearest name" {
+    assert t_run("let x = 1; { x = 2; } print x;")? == "2\n"
+    assert t_run("let x = 1; { let x = 5; x = 6; print x; } print x;")? == "6\n1\n"
+}
+
+test "AC11 a name ends with its block" {
+    assert t_run("{ let x = 1; }\nprint x;")? == "runtime error at 2:7: unknown name 'x'\n"
+    assert t_run("if true { let x = 1; }\nx = 2;")? == "runtime error at 2:1: unknown name 'x'\n"
+    assert t_run("{ let x = 1; print x; } { let x = 2; print x; }")? == "1\n2\n"
+}
+
+test "AC11 unknown names" {
+    assert t_run("print a;")? == "runtime error at 1:7: unknown name 'a'\n"
+    assert t_run("a = 1;")? == "runtime error at 1:1: unknown name 'a'\n"
+    assert t_run("a = 1 / 0;")? == "runtime error at 1:7: division by zero\n"
+}
+
+test "AC11 the same name twice in one scope" {
+    assert t_run("let x = 1; let x = 2;")? == "runtime error at 1:16: 'x' is already declared in this scope\n"
+    assert t_run("{ let x = 1; { let x = 2; } let x = 3; }")? == "runtime error at 1:33: 'x' is already declared in this scope\n"
+    assert t_run("let x = 1; let x = 1 / 0;")? == "runtime error at 1:22: division by zero\n"
+}
+
+test "AC11 if picks one side" {
+    assert t_run("if 1 < 2 { print 1; } else { print 2; }")? == "1\n"
+    assert t_run("if 1 > 2 { print 1; } else { print 2; }")? == "2\n"
+    assert t_run("if false { print 1; }")? == ""
+    assert t_run("let n = 2; if n == 1 { print \"one\"; } else if n == 2 { print \"two\"; } else { print \"many\"; }")? == "two\n"
+}
+
+test "AC11 while repeats, with a new scope each time" {
+    assert t_run("let i = 0; while i < 3 { let sq = i * i; print sq; i = i + 1; }")? == "0\n1\n4\n"
+    assert t_run("while false { print 1; }")? == ""
+}
+
+test "AC11 a condition must be a bool" {
+    assert t_run("if 1 { }")? == "runtime error at 1:1: condition must be bool, not int\n"
+    assert t_run("print 1;\nwhile nil { }")? == "1\nruntime error at 2:1: condition must be bool, not nil\n"
+    assert t_run("if false { } else if \"\" { }")? == "runtime error at 1:19: condition must be bool, not string\n"
+}
+
+test "AC11 a longer program: the primes below 30" {
+    assert t_run("let n = 2;\nwhile n < 30 {\n    let prime = true;\n    let d = 2;\n    while prime && d * d <= n {\n        if n % d == 0 { prime = false; }\n        d = d + 1;\n    }\n    if prime { print n; }\n    n = n + 1;\n}")? == "2\n3\n5\n7\n11\n13\n17\n19\n23\n29\n"
+}
+
+// ---- AC14: a session remembers ----
+
+test "AC14 variables last from one run to the next" {
+    assert t_session(["let x = 1;", "x = x + 1;", "print x;"])? == "2\n"
+    assert t_session(["let x = 1;", "let x = 2;", "print x;"])? == "runtime error at 1:5: 'x' is already declared in this scope\n1\n"
+}
+
+test "AC14 a runtime error keeps what the source had done so far" {
+    assert t_session(["let x = 1; x = 5; print 1 / 0; x = 6;", "print x;"])? == "runtime error at 1:27: division by zero\n5\n"
+}
+
+test "AC14 a runtime error inside a block leaves no names behind" {
+    assert t_session(["let x = 1; { let x = 2; let y = 3; print 1 / 0; }", "print x;", "print y;", "let y = 4;", "{ print y; }"])? == "runtime error at 1:44: division by zero\n1\nruntime error at 1:7: unknown name 'y'\n4\n"
+}
+
+test "AC14 a syntax error changes nothing" {
+    assert t_session(["let x = 1;", "x = 2; print", "print x;"])? == "syntax error at 1:13: expected an expression, found end of input\n1\n"
+}
+
+test "AC14 two sessions don't share names" {
+    assert t_run("let x = 1; print x;")? == "1\n"
+    assert t_run("print x;")? == "runtime error at 1:7: unknown name 'x'\n"
+}

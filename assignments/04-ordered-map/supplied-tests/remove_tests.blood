@@ -1,0 +1,183 @@
+/// Part F: AC12 and AC21 to AC24. Deletion, checked after every step with your own `check_rules`.
+/// Needs: TreeMap.remove, and the `del` command in `execute`.
+/// Uses helpers from traversal_tests.blood, rules_tests.blood, insert_tests.blood and
+/// shell_tests.blood.
+namespace ordmap
+
+test "F1 removing from an empty map finds nothing" {
+    let t = TreeMap.new<i64, i64>()
+    assert t.remove(1).is_none()
+    assert t.len() == 0
+    t_legal(t)
+}
+
+test "AC21 remove hands back the value and forgets the key" {
+    let t = TreeMap.new<i64, str>()
+    for k in [2i64, 1, 3] { let _ = t.insert(k, "v$k") }
+    assert t.remove(2) == .Some("v2")
+    assert t.len() == 2
+    assert t.get_view(2).is_none()
+    assert t.remove(2).is_none()
+    assert t.len() == 2
+    assert t.get(1)? == "v1"
+    assert t.get(3)? == "v3"
+    assert t.remove(1) == .Some("v1")
+    assert t.remove(3) == .Some("v3")
+    assert t.len() == 0
+    assert t.first().is_none()
+}
+
+test "AC21 an emptied map can be filled again" {
+    let t = t_balanced([k for k in 1..=20i64])
+    for k in 1..=20i64 { assert t.remove(k) == .Some(k * 10) }
+    t_legal(t)
+    for k in 1..=20i64 { assert t.insert(k, k).is_none() }
+    assert t.len() == 20
+    t_legal(t)
+}
+
+test "AC22 every order of inserting and removing 1 to 5 keys" {
+    let ways = 1u64
+    for n in 1..=5u64 {
+        ways *= n
+        for made in 0..ways {
+            for gone in 0..ways {
+                let t = t_balanced(t_permutation(n, made))
+                let left = n
+                for k in t_permutation(n, gone) {
+                    assert t.remove(k) == .Some(k * 10)
+                    left -= 1
+                    assert t.len() == left
+                    assert (try check_rules(t.shape())).is_ok()
+                }
+            }
+        }
+    }
+}
+
+test "AC22 any one key can go from a tree of 1 to 40 keys" {
+    for n in 1..=40i64 {
+        for gone in 1..=n {
+            for start in [[k for k in 1..=n], [n + 1 - k for k in 1..=n]] {
+                let t = t_balanced(start)
+                assert t.remove(gone) == .Some(gone * 10)
+                t_legal(t)
+                assert t.keys(.In) == [k for k in 1..=n if k != gone]
+            }
+        }
+    }
+}
+
+test "AC22 300 keys removed from the bottom, the top and both ends" {
+    let keys: Vec<i64> = [k for k in 1..=300i64]
+    let up = t_balanced(keys)
+    let down = t_balanced(keys)
+    let ends = t_balanced(keys)
+    for k in 1..=300i64 {
+        assert up.remove(k).is_some()
+        assert down.remove(301 - k).is_some()
+        assert ends.remove(if k % 2 == 1 { (k + 1) / 2 } else { 301 - k / 2 }).is_some()
+        t_legal(up)
+        t_legal(down)
+        t_legal(ends)
+    }
+    assert up.len() + down.len() + ends.len() == 0
+}
+
+test "AC23 random insertions and removals match a slow model" (seed: u64, mut random: std.Tape) {
+    let t = TreeMap.new<i64, i64>()
+    let m = TModel { items: [] }
+    for i in 0..150i64 {
+        let key = random.pick(40).to_i64()
+        if random.pick(5) < 3 {
+            assert t.insert(key, i) == m.insert(key, i)
+        } else {
+            assert t.remove(key) == m.remove(key)
+        }
+        t_same(t, m)
+    }
+}
+
+test "AC23 a large map shrinks to nothing" (seed: u64) {
+    let state = seed + 40
+    let t = TreeMap.new<i64, i64>()
+    let m = TModel { items: [] }
+    for i in 0..400i64 {
+        let key = t_next(mut state) % 1000
+        assert t.insert(key, i) == m.insert(key, i)
+    }
+    while !m.items.is_empty() {
+        let pick = t_next(mut state).to_u64() % m.items.len()
+        let key = m.items[pick].0
+        assert t.remove(key) == m.remove(key)
+        assert t.len() == m.items.len()
+        t_same(t, m)
+    }
+}
+
+test "AC23 20,000 mixed steps match the Python program" {
+    let state = 7u64
+    let t = TreeMap.new<i64, i64>()
+    let hits = 0u64
+    let handed_back = 0i64
+    for i in 0..20000i64 {
+        let key = t_next(mut state) % 1000
+        let old = if t_next(mut state) % 3 == 0 { t.remove(key) } else { t.insert(key, i) }
+        if old is .Some(value) {
+            hits += 1
+            handed_back = (handed_back + value) % 1000003
+        }
+    }
+    t_legal(t)
+    assert t.len() == 651
+    assert hits == 12743
+    assert handed_back == 949783
+    let flat: Vec<i64> = []
+    for k in t.keys(.In) { flat.push(k); flat.push(t.get(k)?) }
+    assert t_digest(flat) == 374781019
+}
+
+test "F3 text keys and text values can be removed" {
+    let t = TreeMap.new<str, str>()
+    for i in 0..100u64 { let _ = t.insert("a fairly long text key number $i", "and a fairly long value $i") }
+    for i in 0..100u64 {
+        if i % 3 != 0 {
+            assert t.remove("a fairly long text key number $i") == .Some("and a fairly long value $i")
+        }
+    }
+    assert t.len() == 34
+    for i in 0..34u64 {
+        assert t.get("a fairly long text key number ${i * 3}")? == "and a fairly long value ${i * 3}"
+    }
+}
+
+test "F3 queries still work after removals" {
+    let t = t_balanced([k for k in 1..=100i64])
+    for k in 1..=100i64 { if k % 10 != 0 { let _ = t.remove(k) } }
+    assert t.first() == .Some((10, 100))
+    assert t.last() == .Some((100, 1000))
+    assert t.floor(55) == .Some((50, 500))
+    assert t.ceiling(55) == .Some((60, 600))
+    assert t.range(30, 60) == [(30, 300), (40, 400), (50, 500)]
+}
+
+/// The trap `step_budget_exceeded` here means that a removal visits far too many nodes.
+@budget(max_steps: 20000000)
+fn t_cheap_removes(mut t: TreeMap<i64, i64>) -> u64 {
+    let gone = 0u64
+    for i in 0..1000i64 { if t.remove(i * 61).is_some() { gone += 1 } }
+    gone
+}
+
+test "AC12 removals from a map of 65,536 keys stay cheap" {
+    let t = t_large()
+    assert t_cheap_removes(mut t) == 500
+    assert t.len() == 65036
+    t_legal(t)
+}
+
+test "AC24 the del command" {
+    assert t_talk(["del 1", "set 1 a", "set 2 b", "del 1", "del 1", "get 1", "len", "check"])
+        == "none | added 1 | added 2 | removed 1 | none | none | 1 | ok"
+    assert t_talk(["del", "del 1 2", "del x"]) == "WrongWords | WrongWords | BadKey"
+}

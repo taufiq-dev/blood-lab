@@ -1,0 +1,5 @@
+Package {
+    name: "m2_basics"
+    version: "0.1.0"
+    toolchain: "0.0.21"
+}

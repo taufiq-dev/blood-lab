@@ -1,0 +1,339 @@
+/// Part A: AC1 to AC4. Files live in memory (`std.sys.MemFs`), except in the last test.
+/// Needs: PAGE_SIZE, DbError, Limits and every Pager function.
+namespace pagedb
+
+// ---- Helpers. The `t_` prefix keeps them clear of your own names. ----
+
+fn t_io(kind: std.sys.IoKind) -> str {
+    if kind is .NotFound { "io not found" } else if kind is .Exists { "io exists" } else { "io $kind" }
+}
+
+/// "ok", or the failure as text, such as "DbError.BadMagic" or "io not found".
+fn t_open(path: str) -> str needs { std.sys.Fs } {
+    try {
+        let p = Pager.open(path)?
+        p.abandon()
+        "ok"
+    } catch {
+        std.sys.IoError { kind, .. } => t_io(kind)
+        e => "$e"
+    }
+}
+
+fn t_create(path: str, limits: Limits) -> str needs { std.sys.Fs } {
+    try {
+        let p = Pager.create(path, limits)?
+        p.abandon()
+        "ok"
+    } catch {
+        std.sys.IoError { kind, .. } => t_io(kind)
+        e => "$e"
+    }
+}
+
+fn t_read(p: Pager, page: u64) -> str needs { std.sys.Fs } {
+    let b = std.bytes.Bytes.new()
+    try {
+        p.read_page(page, mut b)?
+        "ok"
+    } catch {
+        std.sys.IoError { kind, .. } => t_io(kind)
+        e => "$e"
+    }
+}
+
+fn t_write(p: Pager, page: u64) -> str needs { std.sys.Fs } {
+    try {
+        p.write_page(page, t_page(1))?
+        "ok"
+    } catch {
+        std.sys.IoError { kind, .. } => t_io(kind)
+        e => "$e"
+    }
+}
+
+/// A page whose bytes all depend on `mark` and on their own position.
+fn t_page(mark: u64) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.with_capacity(4096)
+    for i in 0..4096u64 { b.push_byte(((mark * 31 + i * 7 + i / 256) % 256).to_u8()) }
+    b
+}
+
+fn t_same(a: [u8], b: [u8]) -> bool { std.slice.eq(a, b) }
+
+fn t_is_zero(bytes: [u8]) -> bool { std.slice.all(bytes, { x => x == 0 }) }
+
+/// Makes a closed file with `pages` pages after the header. Page n holds `t_page(n)`.
+fn t_file(path: str, pages: u64) needs { std.sys.Fs } fails { DbError, std.sys.IoError } {
+    let p = Pager.create(path, Limits {})?
+    {
+        errdefer p.abandon()
+        for _ in 0..pages {
+            let page = p.allocate()?
+            p.write_page(page, t_page(page))?
+        }
+    }
+    p.close()?
+}
+
+/// Changes the file: puts `bytes` at offset `at`.
+fn t_patch(path: str, at: u64, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.sys.Fs.read(path)?
+    for i in 0..bytes.len() { file[at + i] = bytes[i] }
+    std.sys.Fs.write(path, file)?
+}
+
+// ---- The file ----
+
+test "constants" {
+    assert PAGE_SIZE == 4096
+    assert Limits {} == Limits { leaf_max: 63, inner_max: 252 }
+}
+
+test "AC1 a new file is one header page, byte for byte" {
+    provide { std.sys.MemFs } {
+        let p = Pager.create("a.pdb", Limits {})?
+        let count = p.page_count()
+        let root = p.root()
+        p.abandon()
+        assert count == 1
+        assert root == 0
+        let file = std.sys.Fs.read("a.pdb")?
+        assert file.len() == 4096
+        let want: Vec<u8> = [66, 76, 79, 79, 68, 80, 68, 66, 1, 0, 0, 0, 0, 16, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 63, 0, 0, 0, 252, 0, 0, 0]
+        assert t_same(file.view_of()[0..40], want)
+        assert t_is_zero(file.view_of()[40..4096])
+    }
+}
+
+test "AC1 the header follows the pages, the root and the limits" {
+    provide { std.sys.MemFs } {
+        let p = Pager.create("a.pdb", Limits { leaf_max: 5, inner_max: 7 })?
+        {
+            errdefer p.abandon()
+            for want in 1..=300u64 { assert p.allocate()? == want }
+            p.set_root(258)
+        }
+        p.close()?
+        let file = std.sys.Fs.read("a.pdb")?
+        assert file.len() == 301 * 4096
+        let want: Vec<u8> = [66, 76, 79, 79, 68, 80, 68, 66, 1, 0, 0, 0, 0, 16, 0, 0, 45, 1, 0, 0, 0, 0, 0, 0, 2, 1, 0, 0, 0, 0, 0, 0, 5, 0, 0, 0, 7, 0, 0, 0]
+        assert t_same(file.view_of()[0..40], want)
+        let q = Pager.open("a.pdb")?
+        defer q.abandon()
+        assert q.page_count() == 301
+        assert q.root() == 258
+        assert q.limits() == Limits { leaf_max: 5, inner_max: 7 }
+    }
+}
+
+test "A1 create never replaces a file that is already there" {
+    provide { std.sys.MemFs } {
+        t_file("a.pdb", 2)?
+        assert t_create("a.pdb", Limits {}) == "io exists"
+        assert t_open("a.pdb") == "ok"
+        assert std.sys.Fs.read("a.pdb")?.len() == 3 * 4096
+    }
+}
+
+test "A1 create refuses limits out of range and leaves no file" {
+    provide { std.sys.MemFs } {
+        for l in [(1u64, 252u64), (0, 252), (64, 252), (63, 2), (63, 0), (63, 253), (4294967299, 252)] {
+            assert t_create("a.pdb", Limits { leaf_max: l.0, inner_max: l.1 }) == "DbError.BadLimits"
+            assert !std.sys.Fs.exists("a.pdb")?
+        }
+        assert t_create("a.pdb", Limits { leaf_max: 2, inner_max: 3 }) == "ok"
+        assert t_create("b.pdb", Limits { leaf_max: 63, inner_max: 252 }) == "ok"
+    }
+}
+
+// ---- Pages ----
+
+test "AC2 pages survive closing and reopening" {
+    provide { std.sys.MemFs } {
+        let p = Pager.create("a.pdb", Limits {})?
+        {
+            errdefer p.abandon()
+            for _ in 0..20u64 { let _ = p.allocate()? }
+            for page in [7u64, 20, 1, 13] { p.write_page(page, t_page(page))? }
+        }
+        p.close()?
+        let q = Pager.open("a.pdb")?
+        defer q.abandon()
+        let b = std.bytes.Bytes.new()
+        for page in 1..=20u64 {
+            q.read_page(page, mut b)?
+            assert b.len() == 4096
+            if page == 7 || page == 20 || page == 1 || page == 13 { assert t_same(b, t_page(page)) } else {
+                assert t_is_zero(b)
+            }
+        }
+    }
+}
+
+test "AC2 a new page reads as zeros at once" {
+    provide { std.sys.MemFs } {
+        let p = Pager.create("a.pdb", Limits {})?
+        defer p.abandon()
+        let page = p.allocate()?
+        let b = t_page(9)
+        p.read_page(page, mut b)?
+        assert b.len() == 4096
+        assert t_is_zero(b)
+    }
+}
+
+test "AC2 page 0 and pages past the end are refused" {
+    provide { std.sys.MemFs } {
+        t_file("a.pdb", 2)?
+        let p = Pager.open("a.pdb")?
+        defer p.abandon()
+        for page in [0u64, 3, 4, 1000000, u64.MAX] {
+            assert t_read(p, page) == "DbError.BadPage { page: $page }"
+            assert t_write(p, page) == "DbError.BadPage { page: $page }"
+        }
+        assert t_read(p, 2) == "ok"
+        assert std.sys.Fs.read("a.pdb")?.len() == 3 * 4096
+    }
+}
+
+// ---- When the header changes ----
+
+test "AC3 an abandoned file keeps its old header" {
+    provide { std.sys.MemFs } {
+        t_file("a.pdb", 2)?
+        let p = Pager.open("a.pdb")?
+        {
+            errdefer p.abandon()
+            let _ = p.allocate()?
+            p.set_root(3)
+        }
+        p.abandon()
+        let q = Pager.open("a.pdb")?
+        defer q.abandon()
+        assert q.page_count() == 3
+        assert q.root() == 0
+    }
+}
+
+test "AC3 sync puts the header in the file" {
+    provide { std.sys.MemFs } {
+        t_file("a.pdb", 2)?
+        let p = Pager.open("a.pdb")?
+        {
+            errdefer p.abandon()
+            let _ = p.allocate()?
+            p.set_root(3)
+            p.sync()?
+            let _ = p.allocate()?
+            p.set_root(4)
+        }
+        p.abandon()
+        let q = Pager.open("a.pdb")?
+        defer q.abandon()
+        assert q.page_count() == 4
+        assert q.root() == 3
+    }
+}
+
+// ---- Damaged files ----
+
+test "AC4 a missing file is an input error and isn't created" {
+    provide { std.sys.MemFs } {
+        assert t_open("nothing.pdb") == "io not found"
+        assert !std.sys.Fs.exists("nothing.pdb")?
+    }
+}
+
+test "AC4 wrong magic number" {
+    for at in 0..8u64 {
+        provide { std.sys.MemFs } {
+            t_file("a.pdb", 1)?
+            t_patch("a.pdb", at, b"x")?
+            assert t_open("a.pdb") == "DbError.BadMagic"
+        }
+    }
+}
+
+test "AC4 wrong version" {
+    provide { std.sys.MemFs } {
+        t_file("a.pdb", 1)?
+        t_patch("a.pdb", 8, [2, 0, 0, 0])?
+        assert t_open("a.pdb") == "DbError.BadVersion { found: 2 }"
+        t_patch("a.pdb", 8, [1, 0, 0, 1])?
+        assert t_open("a.pdb") == "DbError.BadVersion { found: 16777217 }"
+        t_patch("a.pdb", 0, b"SQLite f")?
+        assert t_open("a.pdb") == "DbError.BadMagic"
+    }
+}
+
+test "AC4 impossible header values" {
+    provide { std.sys.MemFs } {
+        t_file("a.pdb", 2)?
+        let good = std.sys.Fs.read("a.pdb")?
+        let cases: Vec<(u64, u8)> = [(13, 32), (12, 1), (16, 0), (24, 3), (24, 200), (31, 128), (32, 1), (32, 64), (35, 1), (36, 2), (36, 253)]
+        for c in cases {
+            std.sys.Fs.write("a.pdb", good)?
+            t_patch("a.pdb", c.0, [c.1])?
+            assert t_open("a.pdb") == "DbError.BadHeader"
+        }
+        std.sys.Fs.write("a.pdb", good)?
+        assert t_open("a.pdb") == "ok"
+        t_patch("a.pdb", 24, [2])?
+        assert t_open("a.pdb") == "ok"
+    }
+}
+
+test "AC4 a truncated file" {
+    provide { std.sys.MemFs } {
+        t_file("a.pdb", 3)?
+        let good = std.sys.Fs.read("a.pdb")?
+        for len in [0u64, 1, 8, 40, 4095, 4096, 8192, 12288, 16383] {
+            std.sys.Fs.write("a.pdb", good.slice(0, len))?
+            assert t_open("a.pdb") == "DbError.Truncated"
+        }
+    }
+}
+
+test "AC4 a page count too large to multiply" {
+    provide { std.sys.MemFs } {
+        t_file("a.pdb", 1)?
+        t_patch("a.pdb", 16, [255, 255, 255, 255, 255, 255, 255, 255])?
+        assert t_open("a.pdb") == "DbError.Truncated"
+    }
+}
+
+test "A2 extra bytes after the last page are ignored" {
+    provide { std.sys.MemFs } {
+        t_file("a.pdb", 1)?
+        let file = std.sys.Fs.read("a.pdb")?
+        for _ in 0..5000u64 { file.push(9) }
+        std.sys.Fs.write("a.pdb", file)?
+        let p = Pager.open("a.pdb")?
+        defer p.abandon()
+        assert p.page_count() == 2
+        assert p.allocate()? == 2
+        let b = std.bytes.Bytes.new()
+        p.read_page(2, mut b)?
+        assert t_is_zero(b)
+    }
+}
+
+// ---- A real disk ----
+
+test "AC2 the same on a real disk" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let path = dir.join("a.pdb")?
+        t_file(path, 3)?
+        assert t_create(path, Limits {}) == "io exists"
+        let p = Pager.open(path)?
+        defer p.abandon()
+        let b = std.bytes.Bytes.new()
+        for page in 1..=3u64 {
+            p.read_page(page, mut b)?
+            assert t_same(b, t_page(page))
+        }
+    }
+}

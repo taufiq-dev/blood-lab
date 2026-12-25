@@ -1,0 +1,6 @@
+Package {
+    name: "routes"
+    version: "0.1.0"
+    entry: "routes.main"
+    toolchain: "0.0.21"
+}

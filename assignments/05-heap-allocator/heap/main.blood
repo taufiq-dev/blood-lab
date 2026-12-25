@@ -1,0 +1,13 @@
+namespace heap
+
+pub fn greet() -> str {
+    "hello from heap\n"
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out(greet())?
+}
+
+test "greets" {
+    assert greet() == "hello from heap\n"
+}

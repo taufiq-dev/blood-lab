@@ -1,0 +1,6 @@
+Package {
+    name: "tiny"
+    version: "0.1.0"
+    entry: "tiny.main"
+    toolchain: "0.0.21"
+}
