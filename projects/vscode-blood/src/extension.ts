@@ -1,5 +1,6 @@
-// Colours come from the grammar in syntaxes/. This file adds the rest: it starts the compiler's own
-// language server, `blood lsp`, for each Blood project you open a file from.
+// Colours come from the grammar in syntaxes/, and formatting from format.ts. The rest comes from the
+// compiler's own language server, `blood lsp`, which this file starts for each Blood project you open
+// a file from.
 //
 // `blood lsp` only understands the folder that holds package.blood. Started on a folder with several
 // projects inside, it answers nothing. So every project gets a server of its own.
@@ -7,8 +8,9 @@
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, delimiter, dirname, join } from "node:path";
-import { commands, Uri, window, workspace, type ExtensionContext, type TextDocument } from "vscode";
+import { commands, languages, Range, TextEdit, Uri, window, workspace, type ExtensionContext, type TextDocument } from "vscode";
 import { LanguageClient } from "vscode-languageclient/node";
+import { format } from "./format";
 
 /** The running servers, by project folder. */
 const clients = new Map<string, LanguageClient>();
@@ -20,6 +22,8 @@ export function activate(context: ExtensionContext): void {
   const manifests = workspace.createFileSystemWatcher("**/package.blood", false, true, true);
   context.subscriptions.push(
     manifests,
+    // VS Code uses this for whole files too.
+    languages.registerDocumentRangeFormattingEditProvider("blood", { provideDocumentRangeFormattingEdits: tidy }),
     manifests.onDidCreate(serveAll),
     workspace.onDidOpenTextDocument(serve),
     workspace.onDidGrantWorkspaceTrust(serveAll),
@@ -38,6 +42,13 @@ export async function deactivate(): Promise<void> {
   await Promise.allSettled(running.map((client) => client.dispose()));
 }
 
+/** The changes that tidy the part of `document` in `range`. None if the code can't be read yet. */
+function tidy(document: TextDocument, range: Range): TextEdit[] {
+  return (format(document.getText()) ?? [])
+    .map(({ start, end, text }) => TextEdit.replace(new Range(document.positionAt(start), document.positionAt(end)), text))
+    .filter((edit) => range.contains(edit.range.end));
+}
+
 /** Starts a server for the project `document` belongs to, unless it has one already. */
 function serve(document: TextDocument): void {
   if (!workspace.isTrusted || document.languageId !== "blood" || document.uri.scheme !== "file") return;
@@ -46,7 +57,7 @@ function serve(document: TextDocument): void {
 
   const command = findBlood();
   if (!command) {
-    if (!warned) window.showErrorMessage("Can't find Blood, so you'll only get colours. Install it or set blood.path, then run Blood: Restart Language Server.");
+    if (!warned) window.showErrorMessage("Can't find Blood, so you'll only get colours and formatting. Install it or set blood.path, then run Blood: Restart Language Server.");
     warned = true;
     return;
   }
